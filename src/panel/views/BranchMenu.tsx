@@ -7,21 +7,27 @@ import {
   GitBranchPlus,
   GitMerge,
   Globe,
+  MoreHorizontal,
   Pencil,
   Search,
   Trash2
 } from 'lucide-react'
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import type { Branch, BranchList, RepoSnapshot } from '../../shared/model'
 import { operation, request } from '../lib/bridge'
 import { copyText } from '../lib/clipboard'
 import { timeAgo } from '../lib/format'
 import { refNameError, sanitizeRefName } from '../lib/refName'
 import { openDialog, refresh, run, showFailure, toast } from '../state/store'
-import { contextMenu, type MenuItem } from '../ui/Menu'
+import { contextMenu, type MenuItem, openMenuBelow } from '../ui/Menu'
 
 /** `anchorX`: the left edge of the button that opened the menu, in toolbar pixels. */
-type Props = { repo: RepoSnapshot; anchorX: number; onClose: () => void }
+type Props = {
+  repo: RepoSnapshot
+  anchorRef: RefObject<HTMLButtonElement | null>
+  anchorX: number
+  onClose: () => void
+}
 
 type Section = { title: string; branches: Branch[] }
 
@@ -60,7 +66,7 @@ function sections(list: BranchList, filter: string): Section[] {
   return result
 }
 
-export function BranchMenu({ repo, anchorX, onClose }: Props) {
+export function BranchMenu({ repo, anchorRef, anchorX, onClose }: Props) {
   const [list, setList] = useState<BranchList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
@@ -76,14 +82,15 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
 
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
-      if (root.current && event.target instanceof Node && !root.current.contains(event.target)) {
-        if (!(event.target instanceof Element && event.target.closest('.menu-backdrop, .dialog')))
-          onClose()
-      }
+      if (!(event.target instanceof Node)) return
+      if (root.current?.contains(event.target)) return
+      if (anchorRef.current?.contains(event.target)) return
+      if (event.target instanceof Element && event.target.closest('.menu-backdrop, .dialog')) return
+      onClose()
     }
     window.addEventListener('mousedown', onDown)
     return () => window.removeEventListener('mousedown', onDown)
-  }, [onClose])
+  }, [anchorRef, onClose])
 
   const groups = useMemo(() => (list ? sections(list, filter) : []), [list, filter])
   const flat = groups.flatMap((group) => group.branches)
@@ -234,15 +241,25 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
           openDialog({
             kind: 'confirm',
             title: `Delete ${branch.name}?`,
-            body: branch.upstream
-              ? `This deletes the local branch and ${branch.upstream} on the remote. Commits that are on no other branch can only be found through the reflog.`
-              : 'Commits that are on no other branch can only be found through the reflog.',
+            body: 'Deletes the local branch. Commits that are on no other branch can only be found through the reflog.',
             confirmLabel: 'Delete branch',
             destructive: true,
-            onConfirm: async () => {
+            ...(branch.upstream
+              ? {
+                  checkbox: {
+                    label: `Also delete ${branch.upstream} on the remote`,
+                    initial: false
+                  }
+                }
+              : {}),
+            onConfirm: async (deleteRemote) => {
               await run(
                 'branch.delete',
-                { name: branch.name, force: true, deleteRemote: branch.upstream !== null },
+                {
+                  name: branch.name,
+                  force: true,
+                  deleteRemote: Boolean(branch.upstream && deleteRemote)
+                },
                 { title: 'Could not delete the branch', success: `Deleted ${branch.name}` }
               )
             }
@@ -258,11 +275,12 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
       onClose()
     } else if (event.key === 'ArrowDown') {
       event.preventDefault()
-      setActive((index) => Math.min(flat.length - 1, index + 1))
+      setActive((index) => (flat.length === 0 ? 0 : Math.min(flat.length - 1, index + 1)))
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       setActive((index) => Math.max(0, index - 1))
     } else if (event.key === 'Enter') {
+      if (event.target instanceof HTMLButtonElement) return
       event.preventDefault()
       const branch = flat[active]
       if (branch) void checkout(branch)
@@ -282,9 +300,10 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
     >
       <div className="branch-menu-top">
         <label className="search">
-          <Search size={14} />
+          <Search size={14} aria-hidden />
           <input
             className="search-input"
+            aria-label="Filter branches"
             placeholder="Filter branches"
             value={filter}
             spellCheck={false}
@@ -321,7 +340,7 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
           </div>
         ) : null}
         {groups.map((group) => (
-          <div key={group.title} className="branch-group">
+          <div key={group.title} className="branch-group" role="group" aria-label={group.title}>
             <div className="branch-group-title">{group.title}</div>
             {group.branches.map((branch) => {
               index++
@@ -333,7 +352,8 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
                   key={branch.ref}
                   role="option"
                   tabIndex={-1}
-                  aria-selected={isCurrent}
+                  aria-selected={position === active}
+                  data-current={isCurrent || undefined}
                   className="branch-row"
                   data-active={position === active || undefined}
                   data-blocked={branch.worktreePath ? true : undefined}
@@ -372,6 +392,19 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
                   <span className="branch-time">
                     {branch.lastCommitDate ? timeAgo(branch.lastCommitDate) : ''}
                   </span>
+                  <button
+                    type="button"
+                    className="icon-button branch-more"
+                    aria-label={`Actions for ${branch.name}`}
+                    aria-haspopup="menu"
+                    title="Branch actions"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      openMenuBelow(event.currentTarget, branchMenu(branch))
+                    }}
+                  >
+                    <MoreHorizontal size={13} />
+                  </button>
                 </div>
               )
             })}
@@ -379,7 +412,7 @@ export function BranchMenu({ repo, anchorX, onClose }: Props) {
         ))}
       </div>
       <div className="branch-menu-foot muted">
-        ↑↓ to move · Enter to switch · right-click for more
+        ↑↓ to move · Enter to switch · … or right-click for actions
       </div>
     </div>
   )

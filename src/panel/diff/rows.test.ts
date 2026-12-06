@@ -66,4 +66,34 @@ describe('intralineRanges', () => {
   it('skips lines that were rewritten', () => {
     expect(intralineRanges('alpha beta gamma', 'completely different')).toBeNull()
   })
+
+  it('does not let deep shared indentation mask a completely rewritten line', () => {
+    const indent = '                '
+    expect(intralineRanges(`${indent}alpha()`, `${indent}completelyDifferent()`)).toBeNull()
+  })
+
+  it('omits unchanged context gaps on multi-section patches', () => {
+    const multi = parsePatch(
+      [
+        'diff --git a/old.ts b/old.ts',
+        'deleted file mode 100644',
+        '--- a/old.ts',
+        '+++ /dev/null',
+        '@@ -1,2 +0,0 @@',
+        '-a',
+        '-b',
+        'diff --git a/new.ts b/new.ts',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/new.ts',
+        '@@ -0,0 +1,2 @@',
+        '+c',
+        '+d',
+        ''
+      ].join('\n')
+    )
+    expect(multi.isMultiSection).toBe(true)
+    const rows = unifiedRows(multi, 'c\nd\n'.repeat(10), {})
+    expect(rows.some((row) => row.kind === 'hunk' && row.hunk === null)).toBe(false)
+  })
 })

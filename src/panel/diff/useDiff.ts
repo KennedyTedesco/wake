@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { ChangedFile, FileDiff } from '../../shared/model'
 import { request } from '../lib/bridge'
+import { useStore } from '../state/store'
 import { highlightFile, type Token } from './highlighter'
 
 export type DiffSource =
   | { kind: 'working'; file: ChangedFile }
   | { kind: 'commit'; sha: string; file: Pick<ChangedFile, 'path' | 'oldPath'> }
-  | { kind: 'stash'; index: number; path: string }
+  | { kind: 'stash'; index: number; sha?: string; path: string; oldPath?: string }
 
 export type DiffLoad =
   | { status: 'loading' }
@@ -17,14 +18,19 @@ export function sourcePath(source: DiffSource): string {
   return source.kind === 'stash' ? source.path : source.file.path
 }
 
-function sourceKey(source: DiffSource): string {
+export function sourceOldPath(source: DiffSource): string | undefined {
+  return source.kind === 'stash' ? source.oldPath : source.file.oldPath
+}
+
+function sourceKey(repoRoot: string, source: DiffSource, ignoreWhitespace: boolean): string {
+  const ws = ignoreWhitespace ? 'w1' : 'w0'
   switch (source.kind) {
     case 'working':
-      return `w:${source.file.kind}:${source.file.oldPath ?? ''}:${source.file.path}`
+      return `${repoRoot}\0w:${ws}:${source.file.kind}:${source.file.oldPath ?? ''}:${source.file.path}`
     case 'commit':
-      return `c:${source.sha}:${source.file.path}`
+      return `${repoRoot}\0c:${ws}:${source.sha}:${source.file.path}`
     case 'stash':
-      return `s:${source.index}:${source.path}`
+      return `${repoRoot}\0s:${ws}:${source.sha ?? source.index}:${source.oldPath ?? ''}:${source.path}`
   }
 }
 
@@ -35,7 +41,12 @@ function fetchDiff(source: DiffSource, ignoreWhitespace: boolean): Promise<FileD
     case 'commit':
       return request('diff.commit', { sha: source.sha, file: source.file, ignoreWhitespace })
     case 'stash':
-      return request('diff.stash', { index: source.index, path: source.path })
+      return request('diff.stash', {
+        index: source.index,
+        path: source.path,
+        ...(source.oldPath ? { oldPath: source.oldPath } : {}),
+        ignoreWhitespace
+      })
   }
 }
 
@@ -44,13 +55,16 @@ function fetchDiff(source: DiffSource, ignoreWhitespace: boolean): Promise<FileD
  * stays on screen while the new one loads, so the view never flashes.
  */
 export function useDiff(source: DiffSource, revision: number, ignoreWhitespace: boolean): DiffLoad {
-  const key = sourceKey(source)
+  const repoRoot = useStore((state) =>
+    state.repoState?.kind === 'ready' ? state.repoState.repo.root : ''
+  )
+  const key = sourceKey(repoRoot, source, ignoreWhitespace)
   const [state, setState] = useState<{ key: string; load: DiffLoad }>({
     key,
     load: { status: 'loading' }
   })
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` identifies `source`
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` identifies `source`, `repoRoot`, and `ignoreWhitespace`
   useEffect(() => {
     let current = true
     fetchDiff(source, ignoreWhitespace).then(
@@ -72,31 +86,51 @@ export function useDiff(source: DiffSource, revision: number, ignoreWhitespace: 
     return () => {
       current = false
     }
-  }, [key, revision, ignoreWhitespace])
+  }, [key, revision])
 
   return state.key === key ? state.load : { status: 'loading' }
 }
 
 export type Highlights = { old: Token[][] | null; new: Token[][] | null }
 
+/** Tokenizes old and new sides independently so saves do not flash an unchanged side monochrome. */
 export function useHighlights(
-  path: string,
+  newPath: string,
   oldText: string | null,
-  newText: string | null
+  newText: string | null,
+  oldPath?: string
 ): Highlights {
-  const [highlights, setHighlights] = useState<Highlights>({ old: null, new: null })
+  const [oldLines, setOldLines] = useState<Token[][] | null>(null)
+  const [newLines, setNewLines] = useState<Token[][] | null>(null)
+  const effectiveOldPath = oldPath ?? newPath
+
   useEffect(() => {
+    if (oldText === null) {
+      setOldLines(null)
+      return
+    }
     let current = true
-    setHighlights({ old: null, new: null })
-    Promise.all([
-      oldText === null ? null : highlightFile(path, oldText),
-      newText === null ? null : highlightFile(path, newText)
-    ]).then(([oldLines, newLines]) => {
-      if (current) setHighlights({ old: oldLines, new: newLines })
+    void highlightFile(effectiveOldPath, oldText).then((lines) => {
+      if (current) setOldLines(lines)
     })
     return () => {
       current = false
     }
-  }, [path, oldText, newText])
-  return highlights
+  }, [effectiveOldPath, oldText])
+
+  useEffect(() => {
+    if (newText === null) {
+      setNewLines(null)
+      return
+    }
+    let current = true
+    void highlightFile(newPath, newText).then((lines) => {
+      if (current) setNewLines(lines)
+    })
+    return () => {
+      current = false
+    }
+  }, [newPath, newText])
+
+  return { old: oldLines, new: newLines }
 }

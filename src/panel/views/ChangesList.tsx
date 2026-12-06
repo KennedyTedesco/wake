@@ -10,13 +10,15 @@ import {
   List,
   ListTree,
   MoreHorizontal,
+  Search,
   Trash2,
-  Undo2
+  Undo2,
+  X
 } from 'lucide-react'
-import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangedFile, RepoSnapshot } from '../../shared/model'
 import { copyText } from '../lib/clipboard'
-import { buildTree, type TreeRow, visibleRows } from '../lib/fileTree'
+import { buildTree, filterFiles, type TreeRow, visibleRows } from '../lib/fileTree'
 import { plural, splitPath } from '../lib/format'
 import type { ChangesView } from '../lib/prefs'
 import {
@@ -27,6 +29,7 @@ import {
   run,
   setAllIncluded,
   setInclusion,
+  setInclusions,
   toast,
   updatePrefs,
   useStore
@@ -35,6 +38,7 @@ import { Checkbox, type CheckState } from '../ui/Checkbox'
 import { FileStatus } from '../ui/FileStatus'
 import { contextMenu, type MenuItem, openMenuBelow } from '../ui/Menu'
 import { PathLabel } from '../ui/PathLabel'
+import { NoChanges } from './ChangesDetail'
 import { CommitBox } from './CommitBox'
 
 function checkState(inclusion: Inclusion | undefined): CheckState {
@@ -137,10 +141,12 @@ function fileMenu(file: ChangedFile, repo: RepoSnapshot): MenuItem[] {
   ]
 }
 
-export function ChangesList({ repo }: { repo: RepoSnapshot }) {
+export function ChangesList({ repo, narrow }: { repo: RepoSnapshot; narrow: boolean }) {
   const inclusions = useStore((state) => state.inclusions)
   const focus = useStore((state) => state.changesFocus)
+  const [filter, setFilter] = useState('')
   const files = repo.files
+  const filtered = useMemo(() => filterFiles(files, filter), [files, filter])
   const view = useStore((state) => state.prefs.changesView)
   const included = files.filter((file) => checkState(inclusions[file.path]) !== 'off').length
   const allState: CheckState =
@@ -149,6 +155,23 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
       : included === files.length && files.every((f) => checkState(inclusions[f.path]) === 'on')
         ? 'on'
         : 'mixed'
+
+  const promptStash = () =>
+    openDialog({
+      kind: 'prompt',
+      title: 'Stash all changes',
+      label: 'Message (optional)',
+      initial: '',
+      placeholder: 'WIP: describe your changes',
+      confirmLabel: 'Stash',
+      allowEmpty: true,
+      onSubmit: (message) =>
+        run(
+          'stash.push',
+          { ...(message.trim() ? { message: message.trim() } : {}) },
+          { title: 'Could not stash', success: 'Changes stashed' }
+        )
+    })
 
   const headerMenu = (element: HTMLElement) =>
     openMenuBelow(element, [
@@ -160,6 +183,13 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
           void run('stash.push', {}, { title: 'Could not stash', success: 'Changes stashed' })
       },
       {
+        label: 'Stash with message…',
+        icon: Archive,
+        disabled: files.length === 0,
+        onSelect: promptStash
+      },
+      { separator: true },
+      {
         label: 'Discard all changes…',
         icon: Trash2,
         destructive: true,
@@ -167,6 +197,15 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
         onSelect: () => discardFiles(files)
       }
     ])
+
+  const headerLabel =
+    files.length === 0
+      ? 'No changed files'
+      : filter.trim()
+        ? `${filtered.length} of ${plural(files.length, 'file')}`
+        : included < files.length
+          ? `${included} of ${files.length} included`
+          : plural(files.length, 'changed file')
 
   return (
     <div className="changes">
@@ -178,15 +217,14 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
           disabled={files.length === 0}
           onChange={setAllIncluded}
         />
-        <span className="list-title">
-          {files.length === 0 ? 'No changed files' : plural(files.length, 'changed file')}
-        </span>
+        <span className="list-title">{headerLabel}</span>
         {files.length > 0 ? (
           <div className="segmented" role="group" aria-label="Show files as">
             <button
               type="button"
               aria-pressed={view === 'tree'}
               title="Show as a tree"
+              aria-label="Show as a tree"
               onClick={() => updatePrefs({ changesView: 'tree' })}
             >
               <ListTree size={14} />
@@ -195,6 +233,7 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
               type="button"
               aria-pressed={view === 'list'}
               title="Show as a list"
+              aria-label="Show as a list"
               onClick={() => updatePrefs({ changesView: 'list' })}
             >
               <List size={14} />
@@ -205,12 +244,50 @@ export function ChangesList({ repo }: { repo: RepoSnapshot }) {
           type="button"
           className="icon-button"
           aria-label="Changes actions"
+          aria-haspopup="menu"
           onClick={(event) => headerMenu(event.currentTarget)}
         >
           <MoreHorizontal size={14} />
         </button>
       </div>
-      <FileRows repo={repo} focus={focus} inclusions={inclusions} view={view} />
+      {files.length > 0 ? (
+        <label className="search list-search">
+          <Search size={13} aria-hidden />
+          <input
+            className="search-input"
+            aria-label="Filter changed files"
+            placeholder="Filter files (/)"
+            value={filter}
+            spellCheck={false}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {filter ? (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Clear filter"
+              onClick={() => setFilter('')}
+            >
+              <X size={12} />
+            </button>
+          ) : null}
+        </label>
+      ) : null}
+      {files.length === 0 && narrow ? (
+        <div className="narrow-empty">
+          <NoChanges repo={repo} compact />
+        </div>
+      ) : (
+        <FileRows
+          repo={repo}
+          files={filtered}
+          filter={filter}
+          focus={focus}
+          inclusions={inclusions}
+          view={view}
+          narrow={narrow}
+        />
+      )}
       {repo.filesTruncated ? (
         <p className="list-note">
           Only the first files are listed. Add a .gitignore to hide build output.
@@ -248,10 +325,15 @@ function groupState(files: ChangedFile[], inclusions: Record<string, Inclusion>)
 }
 
 function setGroupIncluded(files: ChangedFile[], include: boolean) {
-  for (const file of files) setInclusion(file.path, include ? { kind: 'all' } : { kind: 'none' })
+  const value: Inclusion = include ? { kind: 'all' } : { kind: 'none' }
+  setInclusions(Object.fromEntries(files.map((file) => [file.path, value])))
 }
 
-function folderMenu(row: Extract<Row, { kind: 'dir' }>, onCollapseAll: () => void): MenuItem[] {
+function folderMenu(
+  row: Extract<Row, { kind: 'dir' }>,
+  onCollapseAll: () => void,
+  onExpandAll: () => void
+): MenuItem[] {
   return [
     { label: 'Include folder', onSelect: () => setGroupIncluded(row.files, true) },
     { label: 'Exclude folder', onSelect: () => setGroupIncluded(row.files, false) },
@@ -268,38 +350,54 @@ function folderMenu(row: Extract<Row, { kind: 'dir' }>, onCollapseAll: () => voi
       icon: Copy,
       onSelect: () => copyText(row.path) && toast('Path copied')
     },
+    { label: 'Expand all folders', onSelect: onExpandAll },
     { label: 'Collapse all folders', onSelect: onCollapseAll }
   ]
 }
 
+const EMPTY_SET: ReadonlySet<string> = new Set()
+
 function FileRows({
   repo,
+  files,
+  filter,
   focus,
   inclusions,
-  view
+  view,
+  narrow
 }: {
   repo: RepoSnapshot
+  files: ChangedFile[]
+  filter: string
   focus: ChangesFocus
   inclusions: Record<string, Inclusion>
   view: ChangesView
+  narrow: boolean
 }) {
-  const files = repo.files
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
   const tree = useMemo(() => buildTree(files), [files])
+  const effectiveClosed = filter.trim() ? EMPTY_SET : closed
   const rows = useMemo<Row[]>(
     () =>
       view === 'tree'
-        ? visibleRows(tree, closed)
+        ? visibleRows(tree, effectiveClosed)
         : files.map((file) => ({ kind: 'file', name: file.path, file, depth: 0 })),
-    [view, tree, closed, files]
+    [view, tree, effectiveClosed, files]
   )
   const scrollRef = useRef<HTMLDivElement>(null)
+  const rowSize = view === 'tree' ? 26 : 28
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => 28,
+    estimateSize: () => rowSize,
     overscan: 12
   })
+  // Re-measure when switching between tree (26px) and list (28px).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rowSize governs item height
+  useEffect(() => {
+    virtualizer.measure()
+  }, [rowSize, virtualizer])
+
   const focusedIndex =
     focus?.kind === 'file'
       ? rows.findIndex((row) => row.kind === 'file' && row.file.path === focus.path)
@@ -316,6 +414,7 @@ function FileRows({
     setClosed(
       new Set(visibleRows(tree, new Set()).flatMap((row) => (row.kind === 'dir' ? [row.path] : [])))
     )
+  const expandAll = () => setClosed(new Set())
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -325,9 +424,15 @@ function FileRows({
       for (let index = focusedIndex + step; index >= 0 && index < rows.length; index += step) {
         const row = rows[index]
         if (row?.kind !== 'file') continue
-        focusChanges({ kind: 'file', path: row.file.path })
+        focusChanges({ kind: 'file', path: row.file.path }, !narrow)
         virtualizer.scrollToIndex(index, { align: 'auto' })
         break
+      }
+    } else if (event.key === 'Enter' && focusedIndex >= 0) {
+      const row = rows[focusedIndex]
+      if (row?.kind === 'file') {
+        event.preventDefault()
+        focusChanges({ kind: 'file', path: row.file.path }, true)
       }
     } else if (event.key === ' ' && focusedIndex >= 0) {
       event.preventDefault()
@@ -339,19 +444,18 @@ function FileRows({
     }
   }
 
-  return (
-    <div
-      ref={scrollRef}
-      className="file-list"
-      data-view={view}
-      role="tree"
-      tabIndex={0}
-      aria-label="Changed files"
-      aria-activedescendant={focusedIndex >= 0 ? `file-${focusedIndex}` : undefined}
-      onKeyDown={onKeyDown}
-    >
+  const isTree = view === 'tree'
+  const items = virtualizer.getVirtualItems()
+  const mountedActive = items.some((item) => item.index === focusedIndex)
+  const activeDescendant = mountedActive && focusedIndex >= 0 ? `file-${focusedIndex}` : undefined
+
+  const content = (
+    <>
+      {rows.length === 0 && filter.trim() ? (
+        <p className="empty-hint">No changed file matches “{filter}”.</p>
+      ) : null}
       <div style={{ blockSize: virtualizer.getTotalSize(), position: 'relative' }}>
-        {virtualizer.getVirtualItems().map((item) => {
+        {items.map((item) => {
           const row = rows[item.index]
           if (!row) return null
           const indent = { paddingInlineStart: `${10 + row.depth * 14}px` }
@@ -367,7 +471,7 @@ function FileRows({
                 style={{ transform: `translateY(${item.start}px)`, ...indent }}
                 onClick={() => toggleFolder(row.path)}
                 onKeyDown={undefined}
-                onContextMenu={contextMenu(() => folderMenu(row, collapseAll))}
+                onContextMenu={contextMenu(() => folderMenu(row, collapseAll, expandAll))}
                 title={row.path}
               >
                 <Checkbox
@@ -382,25 +486,30 @@ function FileRows({
             )
           }
           const { file } = row
-          const { name } = splitPath(file.path)
-          const state = checkState(inclusions[file.path])
-          return (
-            <div
-              key={file.path}
-              id={`file-${item.index}`}
-              role="treeitem"
-              tabIndex={-1}
-              aria-selected={item.index === focusedIndex}
-              className="file-row"
-              style={{
-                transform: `translateY(${item.start}px)`,
-                ...(view === 'tree' ? { paddingInlineStart: `${10 + row.depth * 14 + 19}px` } : {})
-              }}
-              onClick={() => focusChanges({ kind: 'file', path: file.path })}
-              onKeyDown={undefined}
-              onContextMenu={contextMenu(() => fileMenu(file, repo))}
-              title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
-            >
+          const { dir, name } = splitPath(file.path)
+          const inc = inclusions[file.path]
+          const state = checkState(inc)
+          const oldLabel = file.oldPath
+            ? splitPath(file.oldPath).dir === dir
+              ? splitPath(file.oldPath).name
+              : file.oldPath
+            : null
+          const rowProps = {
+            id: `file-${item.index}`,
+            'aria-selected': item.index === focusedIndex,
+            'data-excluded': state === 'off' || undefined,
+            className: 'file-row',
+            style: {
+              transform: `translateY(${item.start}px)`,
+              ...(isTree ? { paddingInlineStart: `${10 + row.depth * 14 + 19}px` } : {})
+            },
+            onClick: () => focusChanges({ kind: 'file', path: file.path }),
+            onKeyDown: undefined,
+            onContextMenu: contextMenu(() => fileMenu(file, repo)),
+            title: file.oldPath ? `${file.oldPath} → ${file.path}` : file.path
+          }
+          const rowInner = (
+            <>
               <Checkbox
                 state={state}
                 label={
@@ -412,21 +521,66 @@ function FileRows({
                   setInclusion(file.path, include ? { kind: 'all' } : { kind: 'none' })
                 }
               />
-              {view === 'tree' ? (
+              {isTree ? (
                 <span className="path-label">
                   <span className="path-name" data-kind={file.kind}>
                     {name}
                   </span>
-                  {file.oldPath ? <span className="path-dir">from {file.oldPath}</span> : null}
+                  {oldLabel ? <span className="path-dir">← {oldLabel}</span> : null}
                 </span>
               ) : (
-                <PathLabel path={file.path} oldPath={file.oldPath} />
+                <PathLabel path={file.path} oldPath={file.oldPath} kind={file.kind} />
               )}
+              {inc?.kind === 'lines' && inc.lines.length > 0 && inc.lines.length < inc.total ? (
+                <span
+                  className="partial-count"
+                  title={`${inc.lines.length} of ${inc.total} changed lines included`}
+                >
+                  {inc.lines.length}/{inc.total}
+                </span>
+              ) : null}
               <FileStatus kind={file.kind} />
+            </>
+          )
+          return isTree ? (
+            <div key={file.path} role="treeitem" tabIndex={-1} {...rowProps}>
+              {rowInner}
+            </div>
+          ) : (
+            <div key={file.path} role="option" tabIndex={-1} {...rowProps}>
+              {rowInner}
             </div>
           )
         })}
       </div>
+    </>
+  )
+
+  return isTree ? (
+    <div
+      ref={scrollRef}
+      className="file-list"
+      data-view={view}
+      role="tree"
+      tabIndex={0}
+      aria-label="Changed files"
+      aria-activedescendant={activeDescendant}
+      onKeyDown={onKeyDown}
+    >
+      {content}
+    </div>
+  ) : (
+    <div
+      ref={scrollRef}
+      className="file-list"
+      data-view={view}
+      role="listbox"
+      tabIndex={0}
+      aria-label="Changed files"
+      aria-activedescendant={activeDescendant}
+      onKeyDown={onKeyDown}
+    >
+      {content}
     </div>
   )
 }

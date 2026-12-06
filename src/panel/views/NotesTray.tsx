@@ -14,9 +14,9 @@ import {
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useState } from 'react'
 import type { AgentTarget } from '../../shared/model'
 import { anchorLabel } from '../diff/NoteRows'
-import { operation } from '../lib/bridge'
+import { operation, request } from '../lib/bridge'
 import { copyText } from '../lib/clipboard'
-import { timeAgo } from '../lib/format'
+import { modShortcut, timeAgo } from '../lib/format'
 import { formatNotes } from '../lib/notesFormat'
 import {
   deleteNote,
@@ -24,32 +24,37 @@ import {
   type NoteSource,
   type ReviewNote,
   removeNotes,
+  requestNoteJump,
   restoreNotes,
   setTrayOpen,
   updateNote,
   useNotes
 } from '../state/notes'
-import { focusChanges, selectCommit, setTab, showFailure, toast } from '../state/store'
+import { focusChanges, selectCommit, setTab, showFailure, toast, useStore } from '../state/store'
 import { PathLabel } from '../ui/PathLabel'
 
-/** Next to the Changes and History tabs: opens the notes, once there is a note to send. */
+/** Next to the Changes and History tabs: opens the review notes drawer. */
 export function NotesButton() {
   const count = useNotes((state) => state.notes.length)
   const open = useNotes((state) => state.trayOpen)
-  if (count === 0 && !open) return null
-  const label = `${count} ${count === 1 ? 'note' : 'notes'} for the agent`
+  const shortcut = modShortcut('⌘⇧N', 'Ctrl+Shift+N')
+  const label =
+    count > 0
+      ? `${count} ${count === 1 ? 'note' : 'notes'} for the agent`
+      : 'Review notes for the agent'
   return (
     <button
       type="button"
       className="tab tab-notes"
       data-open={open || undefined}
+      data-empty={count === 0 || undefined}
       aria-expanded={open}
-      title={label}
+      title={`${label} (${shortcut})`}
       aria-label={label}
       onClick={() => setTrayOpen(!open)}
     >
       <MessageSquareText size={14} />
-      <span className="count">{count}</span>
+      {count > 0 ? <span className="count">{count}</span> : null}
     </button>
   )
 }
@@ -88,55 +93,84 @@ function sourceLabel(source: NoteSource): string {
   }
 }
 
-/** Shows the diff a note was written on. */
-function goTo(note: ReviewNote): void {
-  switch (note.source.kind) {
-    case 'working':
-      setTab('changes')
-      focusChanges({ kind: 'file', path: note.path })
+/** Shows the diff and line a note was written on, closing overlay trays on smaller screens. */
+function goTo(note: ReviewNote, dock: boolean): void {
+  const repoState = useStore.getState().repoState
+  if (note.source.kind === 'working') {
+    if (
+      repoState?.kind === 'ready' &&
+      !repoState.repo.files.some((file) => file.path === note.path)
+    ) {
+      toast('That file has no uncommitted changes anymore.')
       return
-    case 'stash':
-      setTab('changes')
-      focusChanges({ kind: 'stash', index: note.source.index })
-      return
-    case 'commit':
-      setTab('history')
-      void selectCommit(note.source.sha)
+    }
+    requestNoteJump(note)
+    setTab('changes')
+    focusChanges({ kind: 'file', path: note.path }, true)
+    if (!dock) setTrayOpen(false)
+    return
   }
+  if (note.source.kind === 'stash') {
+    if (repoState?.kind === 'ready' && note.source.index >= repoState.repo.stashCount) {
+      toast('That stash no longer exists.')
+      return
+    }
+    requestNoteJump(note)
+    setTab('changes')
+    focusChanges({ kind: 'stash', index: note.source.index }, true)
+    if (!dock) setTrayOpen(false)
+    return
+  }
+  requestNoteJump(note)
+  setTab('history')
+  void selectCommit(note.source.sha, true)
+  if (!dock) setTrayOpen(false)
 }
 
 const NEW_AGENT = 'new'
 
-export function NotesTray() {
+export function NotesTray({ dock }: { dock: boolean }) {
   const open = useNotes((state) => state.trayOpen)
+  const root = useNotes((state) => state.root)
   const notes = useNotes((state) => state.notes)
   const groups = useMemo(() => groupNotes(notes), [notes])
   const [targets, setTargets] = useState<AgentTarget[] | null>(null)
+  const [targetError, setTargetError] = useState<string | null>(null)
   const [target, setTarget] = useState<string>(NEW_AGENT)
   const [submit, setSubmit] = useState(true)
   const [sending, setSending] = useState(false)
 
   const loadTargets = useCallback(async () => {
-    const result = await operation('review.targets', {})
-    const list = Array.isArray(result) ? result : []
-    setTargets(list)
-    // The agent that wrote the changes is most likely the one that finished last.
-    const idle = list.find((agent) => agent.state === 'waiting' || agent.state === 'done')
-    setTarget((current) =>
-      list.some((agent) => agent.terminalId === current)
-        ? current
-        : ((idle ?? list[0])?.terminalId ?? NEW_AGENT)
-    )
+    setTargetError(null)
+    try {
+      const list = await request('review.targets', {})
+      setTargets(list)
+      // The agent that wrote the changes is most likely the one that finished last.
+      const idle = list.find((agent) => agent.state === 'waiting' || agent.state === 'done')
+      setTarget((current) =>
+        list.some((agent) => agent.terminalId === current)
+          ? current
+          : ((idle ?? list[0])?.terminalId ?? NEW_AGENT)
+      )
+    } catch (error) {
+      setTargets([])
+      setTargetError(error instanceof Error ? error.message : String(error))
+    }
   }, [])
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload targets when the active repository switches
   useEffect(() => {
-    if (open) void loadTargets()
-  }, [open, loadTargets])
+    if (open) {
+      setTargets(null)
+      void loadTargets()
+    }
+  }, [open, root, loadTargets])
 
   if (!open) return null
 
   const ordered = groups.flatMap((group) => group.notes)
   const chosen = targets?.find((agent) => agent.terminalId === target) ?? null
+  const optionIds = [...(targets ?? []).map((agent) => agent.terminalId), NEW_AGENT]
 
   const send = async () => {
     if (ordered.length === 0 || sending) return
@@ -151,13 +185,14 @@ export function NotesTray() {
       void loadTargets()
       return
     }
+    const targetRoot = root ?? undefined
     removeNotes(ordered.map((note) => note.id))
     setTrayOpen(false)
     const what = ordered.length === 1 ? 'the note' : `${ordered.length} notes`
     const who = chosen ? `${agentName(chosen.agent)} (${chosen.title})` : 'a new agent'
     toast(`Sent ${what} to ${who}.`, 'success', {
       label: 'Restore notes',
-      run: () => restoreNotes(ordered)
+      run: () => restoreNotes(ordered, targetRoot)
     })
   }
 
@@ -167,14 +202,31 @@ export function NotesTray() {
   }
 
   const clear = () => {
+    const targetRoot = root ?? undefined
     removeNotes(ordered.map((note) => note.id))
-    toast('Removed every note.', 'info', { label: 'Undo', run: () => restoreNotes(ordered) })
+    toast('Removed every note.', 'info', {
+      label: 'Undo',
+      run: () => restoreNotes(ordered, targetRoot)
+    })
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return
     event.preventDefault()
     setTrayOpen(false)
+  }
+
+  const onTargetKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const forward = event.key === 'ArrowDown' || event.key === 'ArrowRight'
+    const backward = event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+    if (!forward && !backward) return
+    event.preventDefault()
+    const index = Math.max(0, optionIds.indexOf(target))
+    const nextIndex = (index + (forward ? 1 : -1) + optionIds.length) % optionIds.length
+    const next = optionIds[nextIndex]
+    if (!next) return
+    setTarget(next)
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIndex]?.focus()
   }
 
   return (
@@ -211,7 +263,7 @@ export function NotesTray() {
                 <span className="notes-source">{sourceLabel(group.source)}</span>
               </div>
               {group.notes.map((note) => (
-                <TrayNote key={note.id} note={note} />
+                <TrayNote key={note.id} note={note} dock={dock} />
               ))}
             </section>
           ))}
@@ -231,25 +283,38 @@ export function NotesTray() {
             <RefreshCw size={13} />
           </button>
         </div>
-        <div className="notes-targets" role="radiogroup" aria-label="Send to">
-          {(targets ?? []).map((agent) => (
-            <TargetOption
-              key={agent.terminalId}
-              id={agent.terminalId}
-              selected={target === agent.terminalId}
-              onSelect={setTarget}
-            >
-              <Bot size={14} className="target-icon" />
-              <span className="target-text">
-                <span className="target-name">{agent.title}</span>
-                <span className="target-meta">
-                  {agentName(agent.agent)} ·{' '}
-                  <span data-state={agent.state}>{STATE_LABEL[agent.state]}</span> ·{' '}
-                  {timeAgo(agent.since)}
+        {targetError ? <p className="field-error">{targetError}</p> : null}
+        <div
+          className="notes-targets"
+          role="radiogroup"
+          aria-label="Send to"
+          onKeyDown={onTargetKeyDown}
+        >
+          {targets === null ? (
+            <div className="notes-targets-loading">
+              <span className="spinner" />
+              <span className="muted">Looking for running agents…</span>
+            </div>
+          ) : (
+            targets.map((agent) => (
+              <TargetOption
+                key={agent.terminalId}
+                id={agent.terminalId}
+                selected={target === agent.terminalId}
+                onSelect={setTarget}
+              >
+                <Bot size={14} className="target-icon" />
+                <span className="target-text">
+                  <span className="target-name">{agent.title}</span>
+                  <span className="target-meta">
+                    {agentName(agent.agent)} ·{' '}
+                    <span data-state={agent.state}>{STATE_LABEL[agent.state]}</span> ·{' '}
+                    {timeAgo(agent.since)}
+                  </span>
                 </span>
-              </span>
-            </TargetOption>
-          ))}
+              </TargetOption>
+            ))
+          )}
           <TargetOption id={NEW_AGENT} selected={target === NEW_AGENT} onSelect={setTarget}>
             <Plus size={14} className="target-icon" />
             <span className="target-text">
@@ -281,6 +346,7 @@ export function NotesTray() {
             disabled={ordered.length === 0}
             onClick={clear}
             title="Remove every note"
+            aria-label="Remove every note"
           >
             <Trash2 size={13} />
           </button>
@@ -322,6 +388,7 @@ function TargetOption({
       type="button"
       role="radio"
       aria-checked={selected}
+      tabIndex={selected ? 0 : -1}
       className="target"
       onClick={() => onSelect(id)}
     >
@@ -331,7 +398,7 @@ function TargetOption({
   )
 }
 
-function TrayNote({ note }: { note: ReviewNote }) {
+function TrayNote({ note, dock }: { note: ReviewNote; dock: boolean }) {
   const [editing, setEditing] = useState(false)
   const [body, setBody] = useState(note.body)
   const excerpt = note.anchor.kind === 'lines' ? note.anchor.excerpt : []
@@ -358,7 +425,7 @@ function TrayNote({ note }: { note: ReviewNote }) {
           type="button"
           className="tray-note-where"
           title="Show it in the diff"
-          onClick={() => goTo(note)}
+          onClick={() => goTo(note, dock)}
         >
           {anchorLabel(note.anchor)}
           <CornerDownLeft size={11} />

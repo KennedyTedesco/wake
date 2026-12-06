@@ -10,8 +10,8 @@ import type {
   SyncOperation
 } from '../../shared/model'
 import type { RequestInput, RequestName, RequestOutput } from '../../shared/protocol'
-import { operation, request } from '../lib/bridge'
-import { loadPrefs, type Prefs, savePrefs } from '../lib/prefs'
+import { operation, request, setActiveRepoRoot } from '../lib/bridge'
+import { loadPrefs, PREFS_KEY, type Prefs, savePrefs } from '../lib/prefs'
 
 /** Which part of a changed file goes into the next commit. */
 export type Inclusion =
@@ -33,7 +33,8 @@ export type Dialog =
       body: string
       confirmLabel: string
       destructive?: boolean
-      onConfirm: () => void | Promise<void>
+      checkbox?: { label: string; initial?: boolean }
+      onConfirm: (checked: boolean) => void | Promise<void>
     }
   | {
       kind: 'prompt'
@@ -45,6 +46,7 @@ export type Dialog =
       /** Live note under the field, such as the name git will really use. */
       preview?: (value: string) => string | null
       confirmLabel: string
+      allowEmpty?: boolean
       validate?: (value: string) => string | null
       onSubmit: (value: string) => Promise<boolean>
     }
@@ -67,6 +69,7 @@ type HistoryState = {
   selectedSha: string | null
   details: CommitDetails | null
   detailsLoading: boolean
+  detailsError: string | null
 }
 
 export type State = {
@@ -79,8 +82,7 @@ export type State = {
   inclusions: Record<string, Inclusion>
   draft: { summary: string; description: string; amend: boolean }
   committing: boolean
-  /** The commit made from this panel, which the commit box offers to undo while it is unpushed. */
-  recentCommit: string | null
+  undoing: boolean
   /** An agent is drafting the commit message. */
   drafting: boolean
   sync: SyncState
@@ -101,7 +103,8 @@ const initialHistory: HistoryState = {
   query: '',
   selectedSha: null,
   details: null,
-  detailsLoading: false
+  detailsLoading: false,
+  detailsError: null
 }
 
 export const useStore = create<State>(() => ({
@@ -113,7 +116,7 @@ export const useStore = create<State>(() => ({
   inclusions: {},
   draft: { summary: '', description: '', amend: false },
   committing: false,
-  recentCommit: null,
+  undoing: false,
   drafting: false,
   sync: null,
   history: initialHistory,
@@ -122,6 +125,13 @@ export const useStore = create<State>(() => ({
   toasts: [],
   showDetail: false
 }))
+
+// Keep sidebar and full-size tab preferences in sync across frames.
+window.addEventListener('storage', (event) => {
+  if (event.key === PREFS_KEY || event.key === null) {
+    useStore.setState({ prefs: loadPrefs() })
+  }
+})
 
 const set = useStore.setState
 const get = useStore.getState
@@ -148,7 +158,10 @@ export function refresh(): Promise<void> {
         const next = await request('repo.state', {})
         applyRepoState(next)
       } catch (error) {
-        set({ repoError: error instanceof Error ? error.message : String(error) })
+        const message = error instanceof Error ? error.message : String(error)
+        const hadRepo = get().repoState !== null
+        set({ repoError: message })
+        if (hadRepo) toast(`Could not refresh repository: ${message}`, 'error')
       }
     } while (refreshAgain)
   })().finally(() => {
@@ -160,7 +173,14 @@ export function refresh(): Promise<void> {
 function applyRepoState(next: RepoState): void {
   const previous = readyRepo()
   const repo = next.kind === 'ready' ? next.repo : null
-  const sameRepo = previous && repo && previous.root === repo.root
+  const sameRepo = Boolean(previous && repo && previous.root === repo.root)
+  setActiveRepoRoot(repo?.root ?? null)
+
+  if (!sameRepo) {
+    historyRequest++
+    detailsRequest++
+    amendRequest++
+  }
 
   const inclusions: Record<string, Inclusion> = {}
   for (const file of repo?.files ?? []) {
@@ -171,16 +191,27 @@ function applyRepoState(next: RepoState): void {
   const focusGone =
     (focus?.kind === 'file' && !repo?.files.some((file) => file.path === focus.path)) ||
     (focus?.kind === 'stash' && (repo?.stashCount ?? 0) <= focus.index)
+  const nextFocus = focusGone || !sameRepo ? null : focus
+  const clearDetail = !sameRepo || (get().tab === 'changes' && nextFocus === null)
 
   set((state) => ({
     repoState: next,
     repoError: null,
     revision: state.revision + 1,
     inclusions,
-    changesFocus: focusGone ? null : sameRepo ? focus : null,
+    changesFocus: nextFocus,
+    ...(clearDetail ? { showDetail: false } : {}),
     ...(sameRepo
       ? {}
-      : { history: initialHistory, draft: { summary: '', description: '', amend: false } })
+      : {
+          history: initialHistory,
+          draft: { summary: '', description: '', amend: false },
+          dialog: null,
+          sync: null,
+          committing: false,
+          undoing: false,
+          drafting: false
+        })
   }))
 
   if (!get().changesFocus && repo?.files[0] && get().tab === 'changes' && !get().showDetail) {
@@ -189,7 +220,8 @@ function applyRepoState(next: RepoState): void {
   const headMoved = previous?.lastCommit?.sha !== repo?.lastCommit?.sha
   // A push moves the upstream, not HEAD: the "not pushed" marks change with the count ahead.
   const upstreamMoved = upstreamKey(previous) !== upstreamKey(repo)
-  if (repo && (headMoved || upstreamMoved || !sameRepo) && get().history.commits.length > 0) {
+  const historyActive = get().tab === 'history' || get().history.commits.length > 0
+  if (repo && historyActive && (headMoved || upstreamMoved || !sameRepo)) {
     void loadHistory(true)
   }
 }
@@ -212,8 +244,8 @@ export function setTab(tab: Tab): void {
   if (tab === 'history' && get().history.commits.length === 0) void loadHistory(true)
 }
 
-export function focusChanges(focus: ChangesFocus): void {
-  set({ changesFocus: focus, showDetail: focus !== null })
+export function focusChanges(focus: ChangesFocus, showDetail = focus !== null): void {
+  set({ changesFocus: focus, showDetail: focus !== null && showDetail })
 }
 
 export function closeDetail(): void {
@@ -229,7 +261,6 @@ export function toast(text: string, tone: Toast['tone'] = 'info', action?: Toast
   set((state) => ({
     toasts: [...state.toasts.slice(-2), { id, text, tone, ...(action ? { action } : {}) }]
   }))
-  setTimeout(() => dismissToast(id), action ? 9000 : 4000)
 }
 
 export function dismissToast(id: number): void {
@@ -278,6 +309,10 @@ export function setInclusion(path: string, inclusion: Inclusion): void {
   set((state) => ({ inclusions: { ...state.inclusions, [path]: inclusion } }))
 }
 
+export function setInclusions(updates: Record<string, Inclusion>): void {
+  set((state) => ({ inclusions: { ...state.inclusions, ...updates } }))
+}
+
 export function setAllIncluded(included: boolean): void {
   set((state) => ({
     inclusions: Object.fromEntries(
@@ -314,12 +349,30 @@ export function setDraft(patch: Partial<State['draft']>): void {
   set((state) => ({ draft: { ...state.draft, ...patch } }))
 }
 
+let amendRequest = 0
+
 export async function toggleAmend(amend: boolean): Promise<void> {
+  const ticket = ++amendRequest
   const { draft } = get()
+  const root = readyRepo()?.root ?? null
   setDraft({ amend })
   if (amend && !draft.summary.trim() && !draft.description.trim()) {
-    const message = await request('commit.lastMessage', {})
-    setDraft(message)
+    try {
+      const message = await request('commit.lastMessage', {})
+      const current = get()
+      if (
+        ticket !== amendRequest ||
+        readyRepo()?.root !== root ||
+        !current.draft.amend ||
+        current.draft.summary.trim() ||
+        current.draft.description.trim()
+      ) {
+        return
+      }
+      setDraft(message)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error), 'error')
+    }
   }
 }
 
@@ -330,6 +383,8 @@ export async function commit(): Promise<void> {
   const { summary, description, amend } = state.draft
   if (!repo || state.committing || !summary.trim() || (files.length === 0 && !amend)) return
 
+  const root = repo.root
+  const committedPaths = new Set(files.map((file) => file.path))
   set({ committing: true })
   const result = await operation('commit.create', {
     summary: summary.trim(),
@@ -337,17 +392,24 @@ export async function commit(): Promise<void> {
     amend,
     files
   })
+  if (readyRepo()?.root !== root) {
+    set({ committing: false })
+    return
+  }
   set({ committing: false })
   if (!result.ok) {
     showFailure(amend ? 'Could not amend the commit' : 'Could not commit', result)
+    void refresh()
     return
   }
-  // What remains of a partly committed file is a new change: offer all of it next time.
+  // Keep unchecked files excluded for the next commit; reset only the files that went into this one.
   set((current) => ({
     draft: { summary: '', description: '', amend: false },
-    recentCommit: result.value.sha,
     inclusions: Object.fromEntries(
-      Object.keys(current.inclusions).map((path): [string, Inclusion] => [path, { kind: 'all' }])
+      Object.entries(current.inclusions).map(([path, inc]): [string, Inclusion] => [
+        path,
+        committedPaths.has(path) ? { kind: 'all' } : inc
+      ])
     )
   }))
   toast(`${amend ? 'Amended' : 'Committed'} “${summary.trim()}”`, 'success')
@@ -355,27 +417,41 @@ export async function commit(): Promise<void> {
 }
 
 export async function undoCommit(): Promise<void> {
+  const root = readyRepo()?.root ?? null
+  if (!root || get().undoing || get().committing) return
+  set({ undoing: true })
   const result = await operation('commit.undo', {})
-  if (!result.ok) {
-    showFailure('Could not undo the commit', result)
+  if (readyRepo()?.root !== root) {
+    set({ undoing: false })
     return
   }
-  set({ draft: { ...result.value, amend: false }, tab: 'changes', recentCommit: null })
+  set({ undoing: false })
+  if (!result.ok) {
+    showFailure('Could not undo the commit', result)
+    void refresh()
+    return
+  }
+  set({ draft: { ...result.value, amend: false }, tab: 'changes' })
   toast('Commit undone: its changes are back in Changes', 'info')
   await refresh()
 }
 
 export async function draftMessage(): Promise<void> {
   const state = get()
+  const root = readyRepo(state)?.root ?? null
   const files = includedFiles(state)
-  if (state.drafting) return
+  if (state.drafting || !root) return
   if (files.length === 0) {
     toast('Include at least one file to describe', 'error')
     return
   }
-  const previous = state.draft
+  const previous = { summary: state.draft.summary, description: state.draft.description }
   set({ drafting: true })
   const result = await operation('ai.commitMessage', { files })
+  if (readyRepo()?.root !== root) {
+    set({ drafting: false })
+    return
+  }
   set({ drafting: false })
   if (!result.ok) {
     if (result.message !== 'Stopped.') showFailure('Could not draft the commit message', result)
@@ -387,7 +463,14 @@ export async function draftMessage(): Promise<void> {
   toast(
     `Drafted with ${agent}`,
     'success',
-    hadDraft ? { label: 'Restore mine', run: () => setDraft(previous) } : undefined
+    hadDraft
+      ? {
+          label: 'Restore mine',
+          run: () => {
+            if (readyRepo()?.root === root) setDraft(previous)
+          }
+        }
+      : undefined
   )
 }
 
@@ -402,9 +485,11 @@ export function changedFile(path: string): ChangedFile | undefined {
 // ---------- sync ----------
 
 export async function sync(op: SyncOperation, force = false): Promise<void> {
-  if (get().sync) return
+  const root = readyRepo()?.root ?? null
+  if (!root || get().sync) return
   set({ sync: { op, text: '', percent: null } })
   const result = await operation('sync.run', { op, force })
+  if (readyRepo()?.root !== root) return
   set({ sync: null })
   if (!result.ok) {
     showFailure(SYNC_FAILURE[op], result)
@@ -415,9 +500,11 @@ export async function sync(op: SyncOperation, force = false): Promise<void> {
 }
 
 export async function publish(): Promise<void> {
-  if (get().sync) return
+  const root = readyRepo()?.root ?? null
+  if (!root || get().sync) return
   set({ sync: { op: 'publish', text: '', percent: null } })
   const result = await operation('sync.publish', {})
+  if (readyRepo()?.root !== root) return
   set({ sync: null })
   if (!result.ok) showFailure('Could not publish the branch', result)
   else toast(result.message ?? 'Branch published', 'success')
@@ -459,6 +546,12 @@ export async function loadHistory(reset: boolean): Promise<void> {
       const fresh = commits.find((item) => item.sha === state.history.selectedSha)
       const details = state.history.details
       const sameDetails = details && fresh && details.commit.sha === fresh.sha ? details : null
+      // Keep an explicitly selected commit (e.g. opened from a review note) even if outside page 1.
+      const keepSelected =
+        !fresh &&
+        state.history.selectedSha !== null &&
+        (state.history.detailsLoading ||
+          state.history.details?.commit.sha === state.history.selectedSha)
       return {
         history: {
           ...state.history,
@@ -472,7 +565,9 @@ export async function loadHistory(reset: boolean): Promise<void> {
                   ? { ...sameDetails, commit: { ...sameDetails.commit, unpushed: fresh.unpushed } }
                   : details
               }
-            : { selectedSha: null, details: null })
+            : keepSelected
+              ? {}
+              : { selectedSha: null, details: null, detailsError: null })
         }
       }
     })
@@ -495,15 +590,20 @@ export async function selectCommit(sha: string, showDetail = true): Promise<void
   const ticket = ++detailsRequest
   set((state) => ({
     showDetail,
-    history: { ...state.history, selectedSha: sha, detailsLoading: true }
+    history: { ...state.history, selectedSha: sha, detailsLoading: true, detailsError: null }
   }))
   try {
     const details = await request('history.details', { sha })
     if (ticket !== detailsRequest) return
-    set((state) => ({ history: { ...state.history, details, detailsLoading: false } }))
+    set((state) => ({
+      history: { ...state.history, details, detailsLoading: false, detailsError: null }
+    }))
   } catch (error) {
     if (ticket !== detailsRequest) return
-    set((state) => ({ history: { ...state.history, detailsLoading: false, details: null } }))
-    toast(error instanceof Error ? error.message : String(error), 'error')
+    const message = error instanceof Error ? error.message : String(error)
+    set((state) => ({
+      history: { ...state.history, detailsLoading: false, details: null, detailsError: message }
+    }))
+    toast(message, 'error')
   }
 }

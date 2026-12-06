@@ -5,7 +5,8 @@ import {
   ChevronUp,
   MessageSquarePlus,
   MoveRight,
-  Plus
+  Plus,
+  RotateCcw
 } from 'lucide-react'
 import {
   type KeyboardEvent,
@@ -19,7 +20,14 @@ import {
 } from 'react'
 import type { DiffLine, ParsedPatch } from '../../shared/diff/parse'
 import type { DiffLayout } from '../lib/prefs'
-import type { LineAnchor, NoteDraft, ReviewNote } from '../state/notes'
+import {
+  clearNoteJump,
+  type LineAnchor,
+  type NoteDraft,
+  type ReviewNote,
+  sourceKey,
+  useNotes
+} from '../state/notes'
 import { Code } from './Code'
 import { intralineRanges, type Range } from './intraline'
 import { findMoves, type Move } from './moved'
@@ -45,6 +53,8 @@ export type DiffReview = {
   /** The note being written or edited, when it belongs to this file. */
   draft: NoteDraft | null
   begin: (anchor: LineAnchor) => void
+  sourceKey?: string
+  path?: string
 }
 
 /** What the diff header's arrows call to step through the changes. */
@@ -64,6 +74,8 @@ type Props = {
   layout: DiffLayout
   wrap: boolean
   selection: LineSelection | null
+  /** Discards a hunk's changed lines from the working tree. */
+  onDiscardHunk?: (ordinals: number[]) => void
   /** Shows every unchanged line too, as one whole file. */
   fullFile: boolean
   /** Absent when the diff is part of a longer page, such as all files of a commit. */
@@ -74,6 +86,7 @@ type Props = {
 }
 
 type Side = 'old' | 'new'
+type MarkEdge = 'start' | 'end' | 'both' | 'mid'
 
 /** A diff row, or a review note shown under the lines it is about. */
 type ViewRow =
@@ -159,9 +172,12 @@ function withNotes(rows: Row[], review: DiffReview | null): ViewRow[] {
   }
   const draft = review?.draft
   if (draft?.anchor.kind === 'lines') {
+    const draftKey = draft.id
+      ? `draft:${draft.id}`
+      : `draft:new:${draft.anchor.side}:${draft.anchor.start}-${draft.anchor.end}`
     pinned.push({
       anchor: draft.anchor,
-      row: { kind: 'composer', key: `draft:${draft.id ?? 'new'}`, draft }
+      row: { kind: 'composer', key: draftKey, draft }
     })
   }
   if (pinned.length === 0) return rows
@@ -183,17 +199,30 @@ function isChanged(row: ViewRow): boolean {
   return false
 }
 
-/** Whether a row shows the line `lineNo` of one side, for jumping to it. */
-function showsLine(row: ViewRow, side: Side, lineNo: number): boolean {
+/** Whether a row shows `lineNo` on `side` (any line type when `anyLine`, else only changed lines). */
+function showsLine(row: ViewRow, side: Side, lineNo: number, anyLine = false): boolean {
   const lines = rowLines(row)
-  return lines.some((line) =>
-    side === 'old'
-      ? line?.type === 'del' && line.oldNo === lineNo
-      : line?.type === 'add' && line.newNo === lineNo
-  )
+  return lines.some((line) => {
+    if (!line) return false
+    if (anyLine) return lineOnSide(line, side) === lineNo
+    return side === 'old'
+      ? line.type === 'del' && line.oldNo === lineNo
+      : line.type === 'add' && line.newNo === lineNo
+  })
 }
 
 const ROW_HEIGHT = 20
+const HUNK_HEIGHT = 28
+const NOTE_HEIGHT = 96
+const COMPOSER_HEIGHT = 168
+
+function estimateRowHeight(row: ViewRow | undefined): number {
+  if (!row) return ROW_HEIGHT
+  if (row.kind === 'hunk') return HUNK_HEIGHT
+  if (row.kind === 'note') return NOTE_HEIGHT
+  if (row.kind === 'composer') return COMPOSER_HEIGHT
+  return ROW_HEIGHT
+}
 
 export function TextDiff({
   patch,
@@ -202,6 +231,7 @@ export function TextDiff({
   layout,
   wrap,
   selection,
+  onDiscardHunk,
   fullFile,
   navigator,
   inline = false,
@@ -209,9 +239,11 @@ export function TextDiff({
 }: Props) {
   const [expansion, setExpansion] = useState<Expansion>({})
   const [flash, setFlash] = useState<string | null>(null)
+  const [selectingSide, setSelectingSide] = useState<Side | null>(null)
+  const jumpTarget = useNotes((state) => state.jumpTarget)
 
   const effectiveExpansion = useMemo(() => {
-    if (!fullFile || newText === null) return expansion
+    if (!fullFile || newText === null || patch.isMultiSection) return expansion
     const all: Expansion = {}
     for (const gap of findGaps(patch.hunks, splitLines(newText).length)) {
       all[gap.index] = { afterPrevious: gap.lastNew - gap.firstNew + 1, beforeNext: 0 }
@@ -245,13 +277,32 @@ export function TextDiff({
   const virtualizer = useVirtualizer({
     count: inline ? 0 : rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_HEIGHT,
+    estimateSize: (index) => estimateRowHeight(rows[index]),
     overscan: 40,
     getItemKey: (index) => rows[index]?.key ?? index
   })
 
+  // Re-measure cached heights when layout or wrapping changes row metrics.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure explicitly on layout/wrap changes
+  useEffect(() => {
+    if (!inline) virtualizer.measure()
+  }, [inline, layout, wrap, virtualizer])
+
   // Dragging over line numbers includes or excludes every line it passes, like GitHub Desktop.
   const drag = useRef<{ include: boolean } | null>(null)
+  const lastGutterOrdinal = useRef<number | null>(null)
+  const activeChangeRef = useRef(-1)
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
+
+  // TextDiff stays mounted across saves of the same file; clear stale hunk/ordinal cursors on change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset cursors whenever a fresh patch arrives
+  useEffect(() => {
+    lastGutterOrdinal.current = null
+    activeChangeRef.current = -1
+    setExpansion({})
+  }, [patch])
+
   // Dragging from a line's note button picks the lines a new note is about, like GitHub.
   type Pick = { side: Side; from: number; to: number }
   const [pick, setPick] = useState<Pick | null>(null)
@@ -273,14 +324,35 @@ export function TextDiff({
   useEffect(() => {
     const stop = () => {
       drag.current = null
+      setSelectingSide(null)
       const current = pickRef.current
       if (!current) return
       pickRef.current = null
       setPick(null)
       finishPick.current(current)
     }
+    const cancel = () => {
+      drag.current = null
+      setSelectingSide(null)
+      if (!pickRef.current) return
+      pickRef.current = null
+      setPick(null)
+    }
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && pickRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        cancel()
+      }
+    }
     window.addEventListener('mouseup', stop)
-    return () => window.removeEventListener('mouseup', stop)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mouseup', stop)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', onKey, true)
+    }
   }, [])
 
   // The ref moves with each event, not each render, so a fast drag loses no line.
@@ -289,11 +361,9 @@ export function TextDiff({
     setPick(next)
   }, [])
   const onNoteDown = useCallback(
-    (line: DiffLine, side: Side, instant: boolean) => {
+    (line: DiffLine, side: Side) => {
       const n = lineOnSide(line, side)
-      if (n === null) return
-      if (instant) finishPick.current({ side, from: n, to: n })
-      else movePick({ side, from: n, to: n })
+      if (n !== null) movePick({ side, from: n, to: n })
     },
     [movePick]
   )
@@ -307,6 +377,7 @@ export function TextDiff({
     [movePick]
   )
   const onSelectEnd = () => {
+    setSelectingSide(null)
     const chosen = window.getSelection()
     const root = scrollRef.current
     if (
@@ -314,6 +385,7 @@ export function TextDiff({
       !root ||
       !chosen ||
       chosen.isCollapsed ||
+      chosen.rangeCount === 0 ||
       !chosen.anchorNode ||
       !chosen.focusNode
     )
@@ -334,12 +406,14 @@ export function TextDiff({
     })
     const box = [...chosen.getRangeAt(0).getClientRects()].at(-1)
     if (numbers.length === 0 || !box) return
+    const x = Math.max(8, Math.min(box.left, window.innerWidth - 230))
+    const y = Math.max(8, Math.min(box.bottom + 6, window.innerHeight - 40))
     setSelected({
       side,
       start: Math.min(...numbers),
       end: Math.max(...numbers),
-      x: box.left,
-      y: box.bottom
+      x,
+      y
     })
   }
   useEffect(() => {
@@ -349,15 +423,19 @@ export function TextDiff({
       if (window.getSelection()?.isCollapsed) clear()
     }
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') clear()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        clear()
+      }
     }
     document.addEventListener('selectionchange', onSelectionChange)
     window.addEventListener('scroll', clear, { capture: true, passive: true })
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('selectionchange', onSelectionChange)
       window.removeEventListener('scroll', clear, { capture: true })
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [selected])
   const noteSelection = () => {
@@ -378,40 +456,49 @@ export function TextDiff({
     (draftAnchor?.kind === 'lines' ? draftAnchor : null) ??
     (hoveredAnchor?.kind === 'lines' ? hoveredAnchor : null)
   const markSpan = marked ? rowSpan(rows, marked) : null
-  const markOf = (index: number): 'start' | 'end' | 'both' | 'mid' | undefined => {
+  const markOf = (index: number): MarkEdge | undefined => {
     if (!markSpan || index < markSpan.first || index > markSpan.last) return undefined
     if (markSpan.first === markSpan.last) return 'both'
     return index === markSpan.first ? 'start' : index === markSpan.last ? 'end' : 'mid'
   }
-  // Lines with a saved note keep a thin bar, so the person sees what was already noted.
+  // Lines with a saved note keep a thin bar, tracking both sides independently for split view.
   const noted = useMemo(() => {
-    const sides = new Map<number, Side>()
+    const sides = new Map<number, { old: boolean; new: boolean }>()
     for (const note of review?.notes ?? []) {
       if (note.anchor.kind !== 'lines') continue
       const span = rowSpan(rows, note.anchor)
-      for (let i = span?.first ?? 0; span && i <= span.last; i++) sides.set(i, note.anchor.side)
+      for (let i = span?.first ?? 0; span && i <= span.last; i++) {
+        const entry = sides.get(i) ?? { old: false, new: false }
+        entry[note.anchor.side] = true
+        sides.set(i, entry)
+      }
     }
     return sides
   }, [rows, review?.notes])
 
-  const onGutterDown = useCallback(
-    (line: DiffLine) => {
-      if (!selection || line.type === 'context') return
-      const include = !selection.selected.has(line.ordinal)
-      drag.current = { include }
-      selection.set([line.ordinal], include)
-    },
-    [selection]
-  )
-  const onGutterEnter = useCallback(
-    (line: DiffLine) => {
-      if (!selection || !drag.current || line.type === 'context') return
-      if (selection.selected.has(line.ordinal) !== drag.current.include) {
-        selection.set([line.ordinal], drag.current.include)
-      }
-    },
-    [selection]
-  )
+  const onGutterDown = useCallback((line: DiffLine, shiftKey: boolean) => {
+    const current = selectionRef.current
+    if (!current || line.type === 'context') return
+    const include = !current.selected.has(line.ordinal)
+    drag.current = { include }
+    if (shiftKey && lastGutterOrdinal.current !== null) {
+      const from = Math.min(lastGutterOrdinal.current, line.ordinal)
+      const to = Math.max(lastGutterOrdinal.current, line.ordinal)
+      const range = Array.from({ length: to - from + 1 }, (_, i) => from + i)
+      current.set(range, include)
+    } else {
+      current.set([line.ordinal], include)
+    }
+    lastGutterOrdinal.current = line.ordinal
+  }, [])
+  const onGutterEnter = useCallback((line: DiffLine) => {
+    const current = selectionRef.current
+    if (!current || !drag.current || line.type === 'context') return
+    if (current.selected.has(line.ordinal) !== drag.current.include) {
+      current.set([line.ordinal], drag.current.include)
+    }
+    lastGutterOrdinal.current = line.ordinal
+  }, [])
 
   const expand = useCallback((gap: Gap, direction: 'up' | 'down' | 'all') => {
     setExpansion((current) => {
@@ -429,14 +516,31 @@ export function TextDiff({
 
   const step = useCallback(
     (direction: 1 | -1) => {
-      const top = virtualizer.range?.startIndex ?? 0
-      const target =
-        direction === 1
-          ? changeStarts.find((index) => index > top + 1)
-          : changeStarts.findLast((index) => index < top - 1)
-      if (target !== undefined) virtualizer.scrollToIndex(target, { align: 'start' })
+      if (changeStarts.length === 0) return
+      let nextIdx: number
+      if (activeChangeRef.current >= 0 && activeChangeRef.current < changeStarts.length) {
+        nextIdx = (activeChangeRef.current + direction + changeStarts.length) % changeStarts.length
+      } else {
+        const top = virtualizer.range?.startIndex ?? 0
+        const found =
+          direction === 1
+            ? changeStarts.findIndex((index) => index > top)
+            : changeStarts.findLastIndex((index) => index < top)
+        nextIdx = found >= 0 ? found : direction === 1 ? 0 : changeStarts.length - 1
+      }
+      activeChangeRef.current = nextIdx
+      const target = changeStarts[nextIdx]
+      if (target !== undefined) {
+        virtualizer.scrollToIndex(target, { align: 'start' })
+        const row = rows[target]
+        if (row) {
+          setFlash(row.key)
+          clearTimeout(flashTimer.current)
+          flashTimer.current = setTimeout(() => setFlash(null), 900)
+        }
+      }
     },
-    [changeStarts, virtualizer]
+    [changeStarts, rows, virtualizer]
   )
   useEffect(() => {
     if (!navigator) return
@@ -447,9 +551,11 @@ export function TextDiff({
   }, [navigator, step])
 
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(flashTimer.current), [])
+
   const jump = useCallback(
-    (side: Side, lineNo: number) => {
-      const index = rows.findIndex((row) => showsLine(row, side, lineNo))
+    (side: Side, lineNo: number, anyLine = false) => {
+      const index = rows.findIndex((row) => showsLine(row, side, lineNo, anyLine))
       const row = rows[index]
       if (!row) return
       if (inline) {
@@ -466,11 +572,25 @@ export function TextDiff({
     [rows, virtualizer, inline]
   )
 
+  // Deep-link jump when the person clicks a note in the NotesTray.
+  useEffect(() => {
+    if (!jumpTarget || !review?.path || !review.sourceKey) return
+    if (jumpTarget.path !== review.path || sourceKey(jumpTarget.source) !== review.sourceKey) return
+    if (jumpTarget.side && jumpTarget.line !== undefined) {
+      jump(jumpTarget.side, jumpTarget.line, true)
+    }
+    clearNoteJump(jumpTarget.nonce)
+  }, [jumpTarget, review?.path, review?.sourceKey, jump])
+
   const onKeyDown = (event: KeyboardEvent) => {
     // Note composers sit inside the diff: their letters are text, not shortcuts.
-    if (event.target instanceof HTMLTextAreaElement) return
-    const nextKey = event.key === 'n' || (event.altKey && event.key === 'ArrowDown')
-    const previousKey = event.key === 'p' || (event.altKey && event.key === 'ArrowUp')
+    if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)
+      return
+    if (event.metaKey || event.ctrlKey) return
+    const nextKey =
+      (!event.altKey && event.key === 'n') || (event.altKey && event.key === 'ArrowDown')
+    const previousKey =
+      (!event.altKey && event.key === 'p') || (event.altKey && event.key === 'ArrowUp')
     if (!nextKey && !previousKey) return
     event.preventDefault()
     step(nextKey ? 1 : -1)
@@ -480,8 +600,9 @@ export function TextDiff({
   const renderRow = (row: ViewRow, index: number, measure?: (node: Element | null) => void) => {
     const isLine = row.kind === 'line' || row.kind === 'pair'
     const mark = isLine ? markOf(index) : undefined
-    const notedSide = isLine ? noted.get(index) : undefined
+    const notedSides = isLine ? noted.get(index) : undefined
     const noteId = row.kind === 'note' ? row.note.id : null
+    const unifiedNoted = row.kind === 'line' && notedSides && (notedSides.old || notedSides.new)
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions: hovering a note card shows the lines it is about
       <div
@@ -489,9 +610,8 @@ export function TextDiff({
         className={inline ? 'diff-row' : undefined}
         data-index={index}
         data-flash={flash === row.key || undefined}
-        data-mark={mark}
-        data-noted={notedSide}
-        data-mark-side={mark ? marked?.side : undefined}
+        data-mark={row.kind === 'line' ? mark : undefined}
+        data-noted={unifiedNoted ? (notedSides.new ? 'new' : 'old') : undefined}
         ref={measure}
         onMouseEnter={noteId ? () => setHoveredNote(noteId) : undefined}
         onMouseLeave={noteId ? () => setHoveredNote(null) : undefined}
@@ -500,6 +620,7 @@ export function TextDiff({
           <HunkHeader
             row={row}
             selection={selection}
+            onDiscardHunk={onDiscardHunk}
             canExpand={newText !== null && !fullFile}
             onExpand={expand}
           />
@@ -535,6 +656,11 @@ export function TextDiff({
             reviewing={reviewing}
             onNoteDown={onNoteDown}
             onPickEnter={onPickEnter}
+            oldMark={marked?.side === 'old' ? mark : undefined}
+            newMark={marked?.side === 'new' ? mark : undefined}
+            oldNoted={Boolean(notedSides?.old)}
+            newNoted={Boolean(notedSides?.new)}
+            onSelectStartSide={setSelectingSide}
           />
         )}
       </div>
@@ -545,13 +671,13 @@ export function TextDiff({
     <output className="pick-chip" data-at="bottom">
       <MessageSquarePlus size={13} />
       {rangeLabel(picking)}
-      <span className="pick-chip-hint">Release to write a note</span>
+      <span className="pick-chip-hint">Release to write a note · Esc to cancel</span>
     </output>
   ) : selected ? (
     <button
       type="button"
       className="pick-chip"
-      style={{ insetInlineStart: selected.x, insetBlockStart: selected.y + 6 }}
+      style={{ insetInlineStart: selected.x, insetBlockStart: selected.y }}
       // Keeps the text selection alive until the click lands.
       onMouseDown={(event) => event.preventDefault()}
       onClick={noteSelection}
@@ -572,6 +698,7 @@ export function TextDiff({
           data-layout={layout}
           data-wrap={wrap || undefined}
           data-picking={picking ? true : undefined}
+          data-selecting-side={selectingSide ?? undefined}
           onMouseUp={onSelectEnd}
         >
           {rows.map((row, index) => renderRow(row, index))}
@@ -584,7 +711,6 @@ export function TextDiff({
   const items = virtualizer.getVirtualItems()
   return (
     <>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: n and p step through changes */}
       <div
         ref={scrollRef}
         className="diff-scroll"
@@ -598,6 +724,7 @@ export function TextDiff({
         data-wrap={wrap || undefined}
         data-selectable={selection ? true : undefined}
         data-picking={picking ? true : undefined}
+        data-selecting-side={selectingSide ?? undefined}
       >
         <div className="diff-canvas" style={{ height: virtualizer.getTotalSize() }}>
           <div
@@ -652,15 +779,14 @@ function tokensOf(line: DiffLine, highlights: Highlights) {
 const MARKER = { add: '+', del: '-', context: ' ' } as const
 
 type LineHandlers = {
-  onGutterDown: (line: DiffLine) => void
+  onGutterDown: (line: DiffLine, shiftKey: boolean) => void
   onGutterEnter: (line: DiffLine) => void
 }
 
 type NoteHandlers = {
   /** Whether notes can be added: the person sees the note button on hover. */
   reviewing: boolean
-  /** `instant` opens the note at once (keyboard); otherwise a drag picks the range until mouse up. */
-  onNoteDown: (line: DiffLine, side: Side, instant: boolean) => void
+  onNoteDown: (line: DiffLine, side: Side) => void
   onPickEnter: (line: DiffLine) => void
 }
 
@@ -678,6 +804,7 @@ function NoteButton({
     <button
       type="button"
       className="note-add"
+      tabIndex={-1}
       title="Add a note for the agent (drag to pick more lines)"
       aria-label="Add a note on this line"
       onMouseDown={(event) => {
@@ -685,11 +812,7 @@ function NoteButton({
         event.preventDefault()
         // It sits in the gutter, whose own mouse down includes or excludes the line.
         event.stopPropagation()
-        onNoteDown(line, side, false)
-      }}
-      onClick={(event) => {
-        // A click from the keyboard has no mouse down before it.
-        if (event.detail === 0) onNoteDown(line, side, true)
+        onNoteDown(line, side)
       }}
     >
       <Plus size={12} strokeWidth={2.5} />
@@ -768,14 +891,14 @@ const UnifiedLine = memo(function UnifiedLine({
         title={
           selectable && changed
             ? selected
-              ? 'Exclude this line from the commit'
-              : 'Include this line in the commit'
+              ? 'Exclude this line from the commit (Shift+click for a range)'
+              : 'Include this line in the commit (Shift+click for a range)'
             : undefined
         }
         onMouseDown={(event) => {
           if (event.button !== 0) return
           event.preventDefault()
-          onGutterDown(line)
+          onGutterDown(line, event.shiftKey)
         }}
         onMouseEnter={() => onGutterEnter(line)}
       >
@@ -805,7 +928,7 @@ const UnifiedLine = memo(function UnifiedLine({
   )
 })
 
-function SplitLine({
+const SplitLine = memo(function SplitLine({
   row,
   highlights,
   intraline,
@@ -816,7 +939,12 @@ function SplitLine({
   onGutterEnter,
   reviewing,
   onNoteDown,
-  onPickEnter
+  onPickEnter,
+  oldMark,
+  newMark,
+  oldNoted,
+  newNoted,
+  onSelectStartSide
 }: {
   row: Extract<Row, { kind: 'pair' }>
   highlights: Highlights
@@ -824,10 +952,31 @@ function SplitLine({
   moves: Map<number, Move>
   onJump: JumpHandler
   selection: LineSelection | null
+  oldMark: MarkEdge | undefined
+  newMark: MarkEdge | undefined
+  oldNoted: boolean
+  newNoted: boolean
+  onSelectStartSide: (side: Side) => void
 } & LineHandlers &
   NoteHandlers) {
-  const side = (line: DiffLine | null, which: 'left' | 'right') => {
-    if (!line) return <div className="half" data-type="empty" />
+  const side = (
+    line: DiffLine | null,
+    which: 'left' | 'right',
+    mark: MarkEdge | undefined,
+    isNoted: boolean
+  ) => {
+    const noteSide: Side = which === 'left' ? 'old' : 'new'
+    if (!line) {
+      return (
+        <div
+          className="half"
+          data-side={noteSide}
+          data-type="empty"
+          data-mark={mark}
+          data-noted={isNoted ? noteSide : undefined}
+        />
+      )
+    }
     const changed = line.type !== 'context'
     const selected = isSelected(line, selection)
     const move = line.type === 'context' ? undefined : moves.get(line.ordinal)
@@ -839,24 +988,37 @@ function SplitLine({
         : line.type === 'del'
           ? ''
           : line.newNo
-    const noteSide: Side = which === 'left' ? 'old' : 'new'
     return (
       // biome-ignore lint/a11y/noStaticElementInteractions: extends a note range while the pointer drags
       <div
         className="half"
+        data-side={noteSide}
         data-type={line.type}
         data-selected={(selection && changed && selected) || undefined}
         data-moved={move ? true : undefined}
+        data-mark={mark}
+        data-noted={isNoted ? noteSide : undefined}
+        onMouseDown={(event) => {
+          if (event.button === 0) onSelectStartSide(noteSide)
+        }}
         onMouseEnter={reviewing ? () => onPickEnter(line) : undefined}
       >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer shortcut; keyboard users use the hunk and file toggles */}
         <span
           className="gutter"
           data-clickable={(selection && changed) || undefined}
+          title={
+            selection && changed
+              ? selected
+                ? 'Exclude this line from the commit (Shift+click for a range)'
+                : 'Include this line in the commit (Shift+click for a range)'
+              : undefined
+          }
           onMouseDown={(event) => {
             if (event.button !== 0) return
             event.preventDefault()
-            onGutterDown(line)
+            event.stopPropagation()
+            onGutterDown(line, event.shiftKey)
           }}
           onMouseEnter={() => onGutterEnter(line)}
         >
@@ -870,25 +1032,32 @@ function SplitLine({
           ranges={move ? undefined : intraline(line)}
         />
         <MoveTag line={line} move={move} onJump={onJump} />
+        {line.noNewline ? (
+          <span className="eof" title="No newline at end of file">
+            ⏎̸
+          </span>
+        ) : null}
       </div>
     )
   }
   return (
     <div className="pair">
-      {side(row.left, 'left')}
-      {side(row.right, 'right')}
+      {side(row.left, 'left', oldMark, oldNoted)}
+      {side(row.right, 'right', newMark, newNoted)}
     </div>
   )
-}
+})
 
 function HunkHeader({
   row,
   selection,
+  onDiscardHunk,
   canExpand,
   onExpand
 }: {
   row: Extract<Row, { kind: 'hunk' }>
   selection: LineSelection | null
+  onDiscardHunk?: (ordinals: number[]) => void
   canExpand: boolean
   onExpand: (gap: Gap, direction: 'up' | 'down' | 'all') => void
 }) {
@@ -910,6 +1079,7 @@ function HunkHeader({
               type="button"
               className="expand"
               title={`Show ${hidden} hidden lines`}
+              aria-label={`Show ${hidden} hidden lines`}
               onClick={() => onExpand(gap, 'all')}
             >
               <ChevronsUpDown size={13} />
@@ -921,6 +1091,7 @@ function HunkHeader({
                   type="button"
                   className="expand"
                   title="Show more lines below"
+                  aria-label="Show more lines below"
                   onClick={() => onExpand(gap, 'down')}
                 >
                   <ChevronDown size={13} />
@@ -931,6 +1102,7 @@ function HunkHeader({
                   type="button"
                   className="expand"
                   title="Show more lines above"
+                  aria-label="Show more lines above"
                   onClick={() => onExpand(gap, 'up')}
                 >
                   <ChevronUp size={13} />
@@ -958,6 +1130,18 @@ function HunkHeader({
           ? `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`
           : `${hidden} more unchanged ${hidden === 1 ? 'line' : 'lines'}`}
       </span>
+      {onDiscardHunk && hunk && ordinals.length > 0 ? (
+        <button
+          type="button"
+          className="hunk-discard"
+          title="Discard this hunk's changes"
+          aria-label="Discard this hunk"
+          onClick={() => onDiscardHunk(ordinals)}
+        >
+          <RotateCcw size={11} />
+          Discard
+        </button>
+      ) : null}
     </div>
   )
 }

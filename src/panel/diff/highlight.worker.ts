@@ -5,6 +5,8 @@ import type { HighlightReply, HighlightRequest, Token } from './highlight-protoc
 import { LANGUAGE_LOADERS } from './languages'
 
 const THEMES = { light: 'github-light-default', dark: 'github-dark-default' } as const
+/** Lines longer than this (typically minified bundles) skip regex tokenization to avoid stalls. */
+const MAX_LINE_CHARS = 2_000
 
 let highlighter: Promise<HighlighterCore> | null = null
 const loaded = new Map<string, Promise<boolean>>()
@@ -30,7 +32,10 @@ function ensureLanguage(
   if (!pending) {
     const loader = LANGUAGE_LOADERS[language]
     pending = loader
-      ? loadWithEmbedded(core, loader, new Set([...visiting, language]))
+      ? loadWithEmbedded(core, loader, new Set([...visiting, language])).then((ok) => {
+          if (!ok) loaded.delete(language)
+          return ok
+        })
       : Promise.resolve(false)
     loaded.set(language, pending)
   }
@@ -64,14 +69,23 @@ async function loadWithEmbedded(
 async function highlight({ language, text }: HighlightRequest): Promise<Token[][] | null> {
   const core = await getHighlighter()
   if (!(await ensureLanguage(core, language))) return null
-  const lines = core.codeToTokensWithThemes(text, { lang: language, themes: THEMES })
-  return lines.map((line) =>
-    line.map((token): Token => {
+  const rawLines = text.split('\n')
+  const hasLongLine = rawLines.some((line) => line.length > MAX_LINE_CHARS)
+  const sanitized = hasLongLine
+    ? rawLines.map((line) => (line.length > MAX_LINE_CHARS ? '' : line)).join('\n')
+    : text
+  const lines = core.codeToTokensWithThemes(sanitized, { lang: language, themes: THEMES })
+  return lines.map((line, index) => {
+    const raw = rawLines[index]
+    if (hasLongLine && raw !== undefined && raw.length > MAX_LINE_CHARS) {
+      return [[raw, '', '', 0]]
+    }
+    return line.map((token): Token => {
       const light = token.variants.light
       const dark = token.variants.dark
       return [token.content, light?.color ?? '', dark?.color ?? '', light?.fontStyle ?? 0]
     })
-  )
+  })
 }
 
 self.onmessage = async (event: MessageEvent<HighlightRequest>) => {

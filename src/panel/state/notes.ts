@@ -2,12 +2,13 @@
 // They live in localStorage per repository: Orca keeps it per plugin, so the sidebar and the tab
 // share it, and a restart keeps it.
 import { create } from 'zustand'
+import { toast } from './store'
 
 /** Which diff a note was written on. */
 export type NoteSource =
   | { kind: 'working' }
   | { kind: 'commit'; sha: string; shortSha: string }
-  | { kind: 'stash'; index: number }
+  | { kind: 'stash'; index: number; sha?: string }
 
 export type LineAnchor = {
   kind: 'lines'
@@ -39,7 +40,20 @@ export type NoteDraft = {
   body: string
 }
 
-const KEY = 'wake.notes'
+export type NoteJump = {
+  source: NoteSource
+  path: string
+  side?: 'old' | 'new'
+  line?: number
+  nonce: number
+}
+
+const KEY_PREFIX = 'wake.notes:'
+const MAX_EXCERPT_LINES = 30
+
+function storageKey(root: string): string {
+  return `${KEY_PREFIX}${root}`
+}
 
 type NotesState = {
   root: string | null
@@ -47,26 +61,26 @@ type NotesState = {
   draft: NoteDraft | null
   /** Whether the list of notes, with the send controls, is open. */
   trayOpen: boolean
+  /** Pending deep-link jump from the notes tray into a specific file and line. */
+  jumpTarget: NoteJump | null
 }
 
-function readAll(): Record<string, ReviewNote[]> {
+function readRepo(root: string): ReviewNote[] {
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}')
-    // Notes are only ever written by this file, so the shape is ours; a broken value starts empty.
-    return stored && typeof stored === 'object' ? (stored as Record<string, ReviewNote[]>) : {}
+    const stored: unknown = JSON.parse(localStorage.getItem(storageKey(root)) ?? '[]')
+    return Array.isArray(stored) ? (stored as ReviewNote[]) : []
   } catch {
-    return {}
+    return []
   }
 }
 
-function writeAll(root: string, notes: ReviewNote[]): void {
+function writeRepo(root: string, notes: ReviewNote[]): void {
   try {
-    const all = readAll()
-    if (notes.length === 0) delete all[root]
-    else all[root] = notes
-    localStorage.setItem(KEY, JSON.stringify(all))
+    const key = storageKey(root)
+    if (notes.length === 0) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(notes))
   } catch {
-    // Storage can be unavailable in browser clients; notes then last for the session.
+    toast('Could not persist review notes: browser storage is full', 'error')
   }
 }
 
@@ -74,13 +88,17 @@ export const useNotes = create<NotesState>(() => ({
   root: null,
   notes: [],
   draft: null,
-  trayOpen: false
+  trayOpen: false,
+  jumpTarget: null
 }))
 
 // The sidebar and the tab can be open at once: a note written in one shows in the other.
 window.addEventListener('storage', (event) => {
   const { root } = useNotes.getState()
-  if (event.key === KEY && root) useNotes.setState({ notes: readAll()[root] ?? [] })
+  if (!root) return
+  if (event.key === null || event.key === storageKey(root)) {
+    useNotes.setState({ notes: readRepo(root) })
+  }
 })
 
 const set = useNotes.setState
@@ -89,23 +107,47 @@ const get = useNotes.getState
 function save(notes: ReviewNote[]): void {
   const { root } = get()
   set({ notes })
-  if (root) writeAll(root, notes)
+  if (root) writeRepo(root, notes)
 }
 
 /** Loads the notes of the repository the panel shows. */
 export function openNotes(root: string): void {
   if (get().root === root) return
-  set({ root, notes: readAll()[root] ?? [], draft: null })
+  set({ root, notes: readRepo(root), draft: null, trayOpen: false, jumpTarget: null })
+}
+
+export function closeNotes(): void {
+  if (get().root === null) return
+  set({ root: null, notes: [], draft: null, trayOpen: false, jumpTarget: null })
 }
 
 export function setTrayOpen(open: boolean): void {
   set({ trayOpen: open })
 }
 
-/** Puts notes back after an undo, ahead of any written since. */
-export function restoreNotes(restored: readonly ReviewNote[]): void {
-  const ids = new Set(get().notes.map((note) => note.id))
-  save([...restored.filter((note) => !ids.has(note.id)), ...get().notes])
+let jumpNonce = 0
+
+export function requestNoteJump(note: ReviewNote): void {
+  set({
+    jumpTarget: {
+      source: note.source,
+      path: note.path,
+      ...(note.anchor.kind === 'lines' ? { side: note.anchor.side, line: note.anchor.start } : {}),
+      nonce: ++jumpNonce
+    }
+  })
+}
+
+export function clearNoteJump(nonce: number): void {
+  if (get().jumpTarget?.nonce === nonce) set({ jumpTarget: null })
+}
+
+/** Puts notes back after an undo, only if the same repository is still open. */
+export function restoreNotes(restored: readonly ReviewNote[], targetRoot?: string): void {
+  const { root, notes } = get()
+  if (!root || (targetRoot && root !== targetRoot)) return
+  const ids = new Set(notes.map((note) => note.id))
+  save([...restored.filter((note) => !ids.has(note.id)), ...notes])
 }
 
 export function sourceKey(source: NoteSource): string {
@@ -115,12 +157,21 @@ export function sourceKey(source: NoteSource): string {
     case 'commit':
       return `commit:${source.sha}`
     case 'stash':
-      return `stash:${source.index}`
+      return source.sha ? `stash:${source.sha}` : `stash:${source.index}`
   }
 }
 
+function trimAnchor(anchor: NoteAnchor): NoteAnchor {
+  if (anchor.kind !== 'lines' || anchor.excerpt.length <= MAX_EXCERPT_LINES) return anchor
+  return { ...anchor, excerpt: anchor.excerpt.slice(0, MAX_EXCERPT_LINES) }
+}
+
 export function startDraft(draft: Omit<NoteDraft, 'id' | 'body'>): void {
-  set({ draft: { ...draft, id: null, body: '' } })
+  set({ draft: { ...draft, anchor: trimAnchor(draft.anchor), id: null, body: '' } })
+}
+
+export function setDraftBody(body: string): void {
+  set((state) => (state.draft ? { draft: { ...state.draft, body } } : {}))
 }
 
 export function editNote(id: string): void {
@@ -141,23 +192,21 @@ export function cancelDraft(): void {
   set({ draft: null })
 }
 
-export function saveDraft(body: string): void {
+export function saveDraft(body?: string): void {
   const { draft, notes } = get()
-  const text = body.trim()
   if (!draft) return
-  if (!text) {
-    set({ draft: null })
-    return
-  }
-  const next = draft.id
+  const text = (body ?? draft.body).trim()
+  if (!text) return
+  const exists = draft.id !== null && notes.some((note) => note.id === draft.id)
+  const next = exists
     ? notes.map((note) => (note.id === draft.id ? { ...note, body: text } : note))
     : [
         ...notes,
         {
-          id: crypto.randomUUID(),
+          id: draft.id ?? crypto.randomUUID(),
           source: draft.source,
           path: draft.path,
-          anchor: draft.anchor,
+          anchor: trimAnchor(draft.anchor),
           body: text,
           createdAt: Date.now()
         }
@@ -167,9 +216,16 @@ export function saveDraft(body: string): void {
 }
 
 export function deleteNote(id: string): void {
-  const { draft } = get()
+  const { draft, notes, root } = get()
+  const removed = notes.find((note) => note.id === id)
   if (draft?.id === id) set({ draft: null })
-  save(get().notes.filter((note) => note.id !== id))
+  save(notes.filter((note) => note.id !== id))
+  if (removed && root) {
+    toast('Note removed', 'info', {
+      label: 'Undo',
+      run: () => restoreNotes([removed], root)
+    })
+  }
 }
 
 export function updateNote(id: string, body: string): void {

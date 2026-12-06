@@ -9,11 +9,24 @@ import {
   PanelLeftOpen,
   Server
 } from 'lucide-react'
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react'
+import {
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import type { RepoSnapshot } from '../shared/model'
 import { onWorkerEvent, operation } from './lib/bridge'
+import { IS_MAC, modShortcut } from './lib/format'
 import { surface } from './lib/surface'
-import { openNotes, setTrayOpen, useNotes } from './state/notes'
+import {
+  cancelDraft as cancelNoteDraft,
+  closeNotes,
+  openNotes,
+  setTrayOpen,
+  useNotes
+} from './state/notes'
 import {
   closeDetail,
   refresh,
@@ -24,7 +37,7 @@ import {
   useStore
 } from './state/store'
 import { DialogHost } from './ui/DialogHost'
-import { MenuHost } from './ui/Menu'
+import { closeMenu, isMenuOpen, MenuHost } from './ui/Menu'
 import { Toasts } from './ui/Toasts'
 import { ChangesDetail } from './views/ChangesDetail'
 import { ChangesList } from './views/ChangesList'
@@ -35,6 +48,9 @@ import { Toolbar } from './views/Toolbar'
 
 // Below this width the list and the diff take turns instead of sitting side by side.
 const WIDE_LAYOUT_MIN = 680
+// Dock the notes tray alongside the diff only when enough room remains for code.
+const DOCK_NOTES_MIN = 1060
+const DOCK_NOTES_COLLAPSED_MIN = 820
 const SIDEBAR_MIN = 220
 
 export function App() {
@@ -53,27 +69,26 @@ export function App() {
     }
   }, [])
 
-  // In the full-size tab, Escape goes back to the terminal unless something else wants it: a
-  // field being edited, an open menu or dialog, or a handler that already took the key.
+  const repoState = useStore((state) => state.repoState)
+  const repoError = useStore((state) => state.repoError)
+
   useEffect(() => {
-    if (surface !== 'tab') return
+    if (repoState?.kind === 'ready') openNotes(repoState.repo.root)
+    else if (repoState !== null) closeNotes()
+  }, [repoState])
+
+  // Allow Escape to return to the terminal in full-size tab even when no repo is open.
+  useEffect(() => {
+    if (surface !== 'tab' || repoState?.kind === 'ready') return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
-      const target = event.target
-      if (
-        target instanceof HTMLElement &&
-        target.closest('input, textarea, select, dialog, .menu, .branch-menu, .notes-tray')
-      )
-        return
-      if (useStore.getState().dialog) return
+      if (useStore.getState().dialog || isMenuOpen()) return
+      event.preventDefault()
       void operation('view.backToTerminal', {})
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  const repoState = useStore((state) => state.repoState)
-  const repoError = useStore((state) => state.repoError)
+  }, [repoState?.kind])
 
   let content: React.ReactNode
   if (!repoState) {
@@ -114,7 +129,7 @@ export function App() {
         )
         break
       case 'ready':
-        content = <Shell repo={repoState.repo} />
+        content = <Shell key={repoState.repo.root} repo={repoState.repo} />
         break
     }
   }
@@ -139,18 +154,21 @@ function Notice({ icon, title, body }: { icon: React.ReactNode; title: string; b
   )
 }
 
-function useWide(element: React.RefObject<HTMLElement | null>): boolean {
-  const [wide, setWide] = useState(true)
-  useEffect(() => {
+function useContainerWidth(element: React.RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  )
+  useLayoutEffect(() => {
     const node = element.current
     if (!node) return
+    setWidth(node.clientWidth)
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setWide(entry.contentRect.width >= WIDE_LAYOUT_MIN)
+      if (entry) setWidth(entry.contentRect.width)
     })
     observer.observe(node)
     return () => observer.disconnect()
   }, [element])
-  return wide
+  return width
 }
 
 function Shell({ repo }: { repo: RepoSnapshot }) {
@@ -158,17 +176,106 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
   const showDetail = useStore((state) => state.showDetail)
   const sidebarWidth = useStore((state) => state.prefs.sidebarWidth)
   const sidebarCollapsed = useStore((state) => state.prefs.sidebarCollapsed)
+  const [branchesOpen, setBranchesOpen] = useState(false)
   const main = useRef<HTMLDivElement>(null)
-  const wide = useWide(main)
+  const width = useContainerWidth(main)
+  const wide = width >= WIDE_LAYOUT_MIN
   // The narrow layout already shows the list and the diff in turns, so only wide folds the list.
   const collapsed = wide && sidebarCollapsed
-  useEffect(() => openNotes(repo.root), [repo.root])
+  const dockNotes =
+    wide && (collapsed ? width >= DOCK_NOTES_COLLAPSED_MIN : width >= DOCK_NOTES_MIN)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target
+      const inEditable =
+        target instanceof HTMLElement &&
+        Boolean(target.closest('input, textarea, select, [contenteditable]'))
+
+      if (event.key === 'Escape') {
+        if (useStore.getState().dialog) return
+        if (isMenuOpen()) {
+          event.preventDefault()
+          closeMenu(true)
+          return
+        }
+        if (branchesOpen) {
+          event.preventDefault()
+          setBranchesOpen(false)
+          return
+        }
+        if (useNotes.getState().draft) {
+          event.preventDefault()
+          cancelNoteDraft()
+          return
+        }
+        if (useNotes.getState().trayOpen) {
+          event.preventDefault()
+          setTrayOpen(false)
+          return
+        }
+        if (inEditable) return
+        if (!wide && useStore.getState().showDetail) {
+          event.preventDefault()
+          closeDetail()
+          return
+        }
+        if (surface === 'tab') {
+          void operation('view.backToTerminal', {})
+        }
+        return
+      }
+
+      if (useStore.getState().dialog || isMenuOpen()) return
+
+      const mod = IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (mod && !event.altKey && !event.shiftKey) {
+        if (event.key === '1') {
+          event.preventDefault()
+          setTab('changes')
+          return
+        }
+        if (event.key === '2') {
+          event.preventDefault()
+          setTab('history')
+          return
+        }
+        if (event.key.toLowerCase() === 'b') {
+          event.preventDefault()
+          setBranchesOpen((open) => !open)
+          return
+        }
+        if (event.key === '\\' && wide) {
+          event.preventDefault()
+          updatePrefs({ sidebarCollapsed: !useStore.getState().prefs.sidebarCollapsed })
+          return
+        }
+      }
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        setTrayOpen(!useNotes.getState().trayOpen)
+        return
+      }
+      if (event.key === '/' && !mod && !event.altKey && !inEditable && !branchesOpen) {
+        const search = main.current?.querySelector<HTMLInputElement>('.sidebar .search-input')
+        if (search && search.offsetParent !== null) {
+          event.preventDefault()
+          search.focus()
+          search.select()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [branchesOpen, wide])
 
   const back = wide ? null : (
     <button
       type="button"
       className="icon-button back"
       aria-label="Back to the list"
+      title="Back to the list (Esc)"
       onClick={closeDetail}
     >
       <ArrowLeft size={15} />
@@ -178,24 +285,43 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
 
   return (
     <div className="app">
-      <Toolbar repo={repo} />
+      <Toolbar repo={repo} branchesOpen={branchesOpen} setBranchesOpen={setBranchesOpen} />
       <div
         ref={main}
         className="main"
         data-layout={wide ? 'wide' : 'narrow'}
         data-detail={(!wide && showDetail) || undefined}
+        data-dock-notes={dockNotes || undefined}
       >
         {collapsed ? (
           <Rail tab={tab} changes={repo.files.length} conflicted={conflicted} />
         ) : (
           <aside className="sidebar" style={wide ? { inlineSize: sidebarWidth } : undefined}>
             <div className="tabs">
-              <div className="tablist" role="tablist">
+              <div
+                className="tablist"
+                role="tablist"
+                aria-label="Repository views"
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    event.preventDefault()
+                    const next = tab === 'changes' ? 'history' : 'changes'
+                    setTab(next)
+                    document
+                      .getElementById(next === 'changes' ? 'tab-changes' : 'tab-history')
+                      ?.focus()
+                  }
+                }}
+              >
                 <button
                   type="button"
+                  id="tab-changes"
                   role="tab"
                   className="tab"
                   aria-selected={tab === 'changes'}
+                  aria-controls="panel-changes"
+                  tabIndex={tab === 'changes' ? 0 : -1}
+                  title={`Changes (${modShortcut('⌘1', 'Ctrl+1')})`}
                   onClick={() => setTab('changes')}
                 >
                   Changes
@@ -207,9 +333,13 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
                 </button>
                 <button
                   type="button"
+                  id="tab-history"
                   role="tab"
                   className="tab"
                   aria-selected={tab === 'history'}
+                  aria-controls="panel-history"
+                  tabIndex={tab === 'history' ? 0 : -1}
+                  title={`History (${modShortcut('⌘2', 'Ctrl+2')})`}
                   onClick={() => setTab('history')}
                 >
                   History
@@ -220,7 +350,7 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
                 <button
                   type="button"
                   className="tab tab-fold"
-                  title="Hide the list"
+                  title={`Hide the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
                   aria-label="Hide the list"
                   onClick={() => updatePrefs({ sidebarCollapsed: true })}
                 >
@@ -228,7 +358,18 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
                 </button>
               ) : null}
             </div>
-            {tab === 'changes' ? <ChangesList repo={repo} /> : <HistoryList repo={repo} />}
+            <div
+              id={tab === 'changes' ? 'panel-changes' : 'panel-history'}
+              role="tabpanel"
+              aria-labelledby={tab === 'changes' ? 'tab-changes' : 'tab-history'}
+              className="tab-panel"
+            >
+              {tab === 'changes' ? (
+                <ChangesList repo={repo} narrow={!wide} />
+              ) : (
+                <HistoryList repo={repo} />
+              )}
+            </div>
           </aside>
         )}
         {wide && !collapsed ? <Resizer width={sidebarWidth} container={main} /> : null}
@@ -239,7 +380,7 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
             <CommitView repo={repo} leading={back} />
           )}
         </section>
-        <NotesTray />
+        <NotesTray dock={dockNotes} />
       </div>
     </div>
   )
@@ -252,12 +393,15 @@ function Resizer({
   width: number
   container: React.RefObject<HTMLElement | null>
 }) {
+  const maxWidth = () =>
+    Math.max(SIDEBAR_MIN, Math.round((container.current?.clientWidth ?? 900) * 0.6))
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault()
     const handle = event.currentTarget
     handle.setPointerCapture(event.pointerId)
     const startX = event.clientX
-    const max = (container.current?.clientWidth ?? 900) * 0.6
+    const max = maxWidth()
     const onMove = (move: PointerEvent) => {
       const next = width + move.clientX - startX
       // Dragging the list well under its smallest width folds it, as in VS Code.
@@ -267,18 +411,23 @@ function Resizer({
       }
       updatePrefs({ sidebarWidth: Math.round(Math.max(SIDEBAR_MIN, Math.min(max, next))) })
     }
-    const onUp = () => {
+    const onEnd = () => {
       handle.removeEventListener('pointermove', onMove)
-      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointerup', onEnd)
+      handle.removeEventListener('pointercancel', onEnd)
     }
     handle.addEventListener('pointermove', onMove)
-    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointerup', onEnd)
+    handle.addEventListener('pointercancel', onEnd)
   }
   return (
     <div
       className="resizer"
       role="separator"
+      aria-label="Resize sidebar"
       aria-orientation="vertical"
+      aria-valuemin={SIDEBAR_MIN}
+      aria-valuemax={maxWidth()}
       aria-valuenow={width}
       tabIndex={0}
       onPointerDown={onPointerDown}
@@ -286,7 +435,8 @@ function Resizer({
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft')
           updatePrefs({ sidebarWidth: Math.max(SIDEBAR_MIN, width - 16) })
-        if (event.key === 'ArrowRight') updatePrefs({ sidebarWidth: width + 16 })
+        if (event.key === 'ArrowRight')
+          updatePrefs({ sidebarWidth: Math.min(maxWidth(), width + 16) })
       }}
     />
   )
@@ -305,7 +455,7 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
       <button
         type="button"
         className="rail-button"
-        title="Show the list"
+        title={`Show the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
         aria-label="Show the list"
         onClick={() => updatePrefs({ sidebarCollapsed: false })}
       >
@@ -315,7 +465,7 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
         type="button"
         className="rail-button"
         aria-current={tab === 'changes' || undefined}
-        title="Changes"
+        title={`Changes (${modShortcut('⌘1', 'Ctrl+1')})`}
         aria-label={`Changes, ${changes} files`}
         onClick={() => open('changes')}
       >
@@ -330,28 +480,36 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
         type="button"
         className="rail-button"
         aria-current={tab === 'history' || undefined}
-        title="History"
+        title={`History (${modShortcut('⌘2', 'Ctrl+2')})`}
         aria-label="History"
         onClick={() => open('history')}
       >
         <History size={16} />
       </button>
-      {notes > 0 || trayOpen ? (
-        <button
-          type="button"
-          className="rail-button"
-          data-open={trayOpen || undefined}
-          aria-expanded={trayOpen}
-          title={`${notes} ${notes === 1 ? 'note' : 'notes'} for the agent`}
-          aria-label={`${notes} ${notes === 1 ? 'note' : 'notes'} for the agent`}
-          onClick={() => setTrayOpen(!trayOpen)}
-        >
-          <MessageSquareText size={16} />
+      <button
+        type="button"
+        className="rail-button"
+        data-open={trayOpen || undefined}
+        aria-expanded={trayOpen}
+        title={
+          notes > 0
+            ? `${notes} ${notes === 1 ? 'note' : 'notes'} for the agent (${modShortcut('⌘⇧N', 'Ctrl+Shift+N')})`
+            : `Review notes for the agent (${modShortcut('⌘⇧N', 'Ctrl+Shift+N')})`
+        }
+        aria-label={
+          notes > 0
+            ? `${notes} ${notes === 1 ? 'note' : 'notes'} for the agent`
+            : 'Review notes for the agent'
+        }
+        onClick={() => setTrayOpen(!trayOpen)}
+      >
+        <MessageSquareText size={16} />
+        {notes > 0 ? (
           <span className="rail-badge" data-tone="accent">
             {notes}
           </span>
-        </button>
-      ) : null}
+        ) : null}
+      </button>
     </nav>
   )
 }

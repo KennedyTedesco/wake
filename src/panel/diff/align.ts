@@ -10,29 +10,32 @@ const MIN_SIMILARITY = 0.45
 // Blocks larger than this fall back to positional pairing to keep the alignment cheap.
 const MAX_CELLS = 40_000
 
-function bigrams(text: string): Map<string, number> {
+type Profile = { trimmed: string; bigrams: Map<string, number>; count: number }
+
+function profileOf(text: string): Profile {
+  const trimmed = text.trim()
   const counts = new Map<string, number>()
-  const clean = text.trim()
-  for (let i = 0; i < clean.length - 1; i++) {
-    const pair = clean.slice(i, i + 2)
+  for (let i = 0; i < trimmed.length - 1; i++) {
+    const pair = trimmed.slice(i, i + 2)
     counts.set(pair, (counts.get(pair) ?? 0) + 1)
   }
-  return counts
+  return { trimmed, bigrams: counts, count: Math.max(0, trimmed.length - 1) }
+}
+
+function profileSimilarity(left: Profile, right: Profile): number {
+  if (left.trimmed === right.trimmed) return 1
+  const total = left.count + right.count
+  if (total === 0) return 0
+  let shared = 0
+  for (const [pair, count] of right.bigrams) {
+    shared += Math.min(count, left.bigrams.get(pair) ?? 0)
+  }
+  return (2 * shared) / total
 }
 
 /** Sørensen–Dice coefficient over character bigrams, 0 to 1. */
 export function similarity(a: string, b: string): number {
-  if (a.trim() === b.trim()) return 1
-  const left = bigrams(a)
-  const right = bigrams(b)
-  let total = 0
-  let shared = 0
-  for (const count of left.values()) total += count
-  for (const [pair, count] of right) {
-    total += count
-    shared += Math.min(count, left.get(pair) ?? 0)
-  }
-  return total === 0 ? 0 : (2 * shared) / total
+  return profileSimilarity(profileOf(a), profileOf(b))
 }
 
 function positional(dels: ChangeLine[], adds: ChangeLine[]): AlignedPair[] {
@@ -53,10 +56,16 @@ export function alignBlock(dels: ChangeLine[], adds: ChangeLine[]): AlignedPair[
   const rows = dels.length + 1
   const cols = adds.length + 1
   const score = new Float64Array(rows * cols)
+  const delProfiles = dels.map((line) => profileOf(line.text))
+  const addProfiles = adds.map((line) => profileOf(line.text))
   const sim = new Float64Array(dels.length * adds.length)
   for (let i = 0; i < dels.length; i++) {
+    const left = delProfiles[i]
+    if (!left) continue
     for (let j = 0; j < adds.length; j++) {
-      sim[i * adds.length + j] = similarity(dels[i]?.text ?? '', adds[j]?.text ?? '')
+      const right = addProfiles[j]
+      if (!right) continue
+      sim[i * adds.length + j] = profileSimilarity(left, right)
     }
   }
   for (let i = 1; i < rows; i++) {

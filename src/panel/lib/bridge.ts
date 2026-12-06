@@ -18,6 +18,38 @@ const LONG_REQUESTS: Partial<Record<RequestName, true>> = {
   'stash.push': true,
   'ai.commitMessage': true
 }
+const MUTATING_REQUESTS: Partial<Record<RequestName, true>> = {
+  'commit.create': true,
+  'commit.undo': true,
+  'commit.revert': true,
+  'commit.resetTo': true,
+  'commit.checkout': true,
+  'commit.cherryPick': true,
+  'changes.discard': true,
+  'changes.discardLines': true,
+  'changes.ignore': true,
+  'branch.checkout': true,
+  'branch.create': true,
+  'branch.rename': true,
+  'branch.delete': true,
+  'branch.merge': true,
+  'tag.create': true,
+  'sync.run': true,
+  'sync.publish': true,
+  'stash.push': true,
+  'stash.apply': true,
+  'stash.drop': true,
+  'operation.abort': true,
+  'operation.continue': true,
+  'conflict.resolve': true
+}
+
+let activeRepoRoot: string | null = null
+
+export function setActiveRepoRoot(root: string | null): void {
+  activeRepoRoot = root
+}
+
 export class BridgeError extends Error {
   readonly code: string
   constructor(code: string, message: string) {
@@ -37,8 +69,12 @@ export async function request<K extends RequestName>(
   if (!hasOrca()) throw new BridgeError('unavailable', 'Wake runs inside Orca.')
   const timeoutMs = LONG_REQUESTS[name] ? 120_000 : 30_000
   try {
+    const payload =
+      MUTATING_REQUESTS[name] && activeRepoRoot && typeof input === 'object' && input !== null
+        ? { ...input, _repoRoot: activeRepoRoot }
+        : input
     // The bridge's overloads are keyed by the declared names; this call is typed by K.
-    const answer: unknown = await orca.plugin.request(name, input as never, { timeoutMs })
+    const answer: unknown = await orca.plugin.request(name, payload as never, { timeoutMs })
     return answer as RequestOutput<K>
   } catch (error) {
     const code =
@@ -77,12 +113,7 @@ export function onWorkerEvent<E extends keyof PanelEvents>(
   return () => subscription.dispose()
 }
 
-export function onThemeChange(handler: () => void): () => void {
-  if (!hasOrca()) return () => {}
-  const subscription = orca.on('theme', handler)
-  return () => subscription.dispose()
-}
-
 export async function openExternal(url: string): Promise<void> {
+  if (!hasOrca()) return
   await orca.shell?.openExternal(url)
 }

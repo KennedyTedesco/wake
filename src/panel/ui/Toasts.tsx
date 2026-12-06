@@ -1,35 +1,60 @@
 import { X } from 'lucide-react'
-import { dismissToast, useStore } from '../state/store'
+import { useEffect, useState } from 'react'
+import { dismissToast, type Toast, useStore } from '../state/store'
 
 export function Toasts() {
   const toasts = useStore((state) => state.toasts)
   return (
-    <div className="toasts" role="status" aria-live="polite">
+    <div className="toasts" aria-live="polite">
       {toasts.map((item) => (
-        <div key={item.id} className="toast" data-tone={item.tone}>
-          <span className="toast-text">{item.text}</span>
-          {item.action ? (
-            <button
-              type="button"
-              className="toast-action"
-              onClick={() => {
-                dismissToast(item.id)
-                item.action?.run()
-              }}
-            >
-              {item.action.label}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="Dismiss"
-            onClick={() => dismissToast(item.id)}
-          >
-            <X size={12} />
-          </button>
-        </div>
+        <ToastItem key={item.id} item={item} />
       ))}
+    </div>
+  )
+}
+
+function ToastItem({ item }: { item: Toast }) {
+  const [paused, setPaused] = useState(false)
+  const duration = item.action ? 9000 : item.tone === 'error' ? 6000 : 4000
+
+  useEffect(() => {
+    if (paused) return
+    const timer = setTimeout(() => dismissToast(item.id), duration)
+    return () => clearTimeout(timer)
+  }, [item.id, duration, paused])
+
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: pausing auto-dismiss on hover or focus keeps Undo reachable
+    <div
+      className="toast"
+      role={item.tone === 'error' ? 'alert' : 'status'}
+      data-tone={item.tone}
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+    >
+      <span className="toast-text">{item.text}</span>
+      {item.action ? (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={() => {
+            dismissToast(item.id)
+            item.action?.run()
+          }}
+        >
+          {item.action.label}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="icon-button"
+        aria-label="Dismiss"
+        onClick={() => dismissToast(item.id)}
+      >
+        <X size={12} />
+      </button>
     </div>
   )
 }

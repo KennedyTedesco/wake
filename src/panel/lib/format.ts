@@ -81,6 +81,14 @@ export function pullRequestUrl(remote: RemoteInfo, branch: string): string | nul
   }
 }
 
+export const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)
+
+export function modShortcut(mac: string, other: string): string {
+  return IS_MAC ? mac : other
+}
+
 export function hostLabel(remote: RemoteInfo): string {
   switch (remote.host) {
     case 'github':

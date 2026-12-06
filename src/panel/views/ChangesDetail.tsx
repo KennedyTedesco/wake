@@ -7,9 +7,10 @@ import {
   CloudUpload,
   ExternalLink,
   GitPullRequest,
-  PartyPopper
+  PartyPopper,
+  X
 } from 'lucide-react'
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { ChangedFile, PullRequest, RepoSnapshot, Stash } from '../../shared/model'
 import { DiffPane } from '../diff/DiffPane'
 import { openExternal, request } from '../lib/bridge'
@@ -49,31 +50,78 @@ function Suggestion({
   )
 }
 
+// Share in-flight and latest PR lookups between Toolbar and NoChanges so they issue one call.
+const prCache = new Map<string, PullRequest | null>()
+const prInflight = new Map<string, Promise<PullRequest | null>>()
+
+function fetchPullRequest(cacheKey: string, refresh: boolean): Promise<PullRequest | null> {
+  const inflightKey = `${cacheKey}\0${refresh ? '1' : '0'}`
+  const existing = prInflight.get(inflightKey)
+  if (existing) return existing
+  const promise = request('pr.current', { refresh })
+    .then(
+      (pr) => {
+        const repoState = useStore.getState().repoState
+        if (repoState?.kind === 'ready') {
+          const activeBranch = repoState.repo.head.kind === 'branch' ? repoState.repo.head.name : ''
+          if (`${repoState.repo.root}\0${activeBranch}` === cacheKey) {
+            prCache.set(cacheKey, pr)
+          }
+        }
+        return pr
+      },
+      () => null
+    )
+    .finally(() => {
+      prInflight.delete(inflightKey)
+    })
+  prInflight.set(inflightKey, promise)
+  return promise
+}
+
 /** The open pull request of the branch, asked again after a push changes what it holds. */
-function usePullRequest(repo: RepoSnapshot): PullRequest | null {
+export function usePullRequest(repo: RepoSnapshot): PullRequest | null {
   const branch = repo.head.kind === 'branch' ? repo.head.name : null
   const upstream = repo.head.kind === 'branch' ? repo.head.upstream : null
-  const onGitHub = repo.remote?.host === 'github' && upstream !== null
+  const onGitHub = repo.remote?.host === 'github' && upstream !== null && !upstream.gone
   const ahead = upstream?.ahead ?? 0
-  const [found, setFound] = useState<{ branch: string; pr: PullRequest | null } | null>(null)
-  const [lastAhead, setLastAhead] = useState(ahead)
-  // A drop in commits ahead means a push landed: the checks and the title may have changed.
-  const pushed = ahead < lastAhead
-  if (ahead !== lastAhead) setLastAhead(ahead)
+  const cacheKey = `${repo.root}\0${branch ?? ''}`
+  const [found, setFound] = useState<{ key: string; pr: PullRequest | null }>(() => ({
+    key: cacheKey,
+    pr: prCache.get(cacheKey) ?? null
+  }))
+  const prev = useRef({ key: cacheKey, ahead })
+  const [pushed, setPushed] = useState<{ key: string; count: number }>({ key: cacheKey, count: 0 })
+
+  // A drop in commits ahead on the same branch means a push landed: checks or title may have changed.
+  useEffect(() => {
+    if (prev.current.key === cacheKey && ahead < prev.current.ahead) {
+      setPushed((current) => ({
+        key: cacheKey,
+        count: current.key === cacheKey ? current.count + 1 : 1
+      }))
+    } else if (prev.current.key !== cacheKey) {
+      setPushed({ key: cacheKey, count: 0 })
+    }
+    prev.current = { key: cacheKey, ahead }
+  }, [cacheKey, ahead])
+
+  const shouldRefresh = pushed.key === cacheKey && pushed.count > 0
 
   useEffect(() => {
     if (!branch || !onGitHub) return
     let live = true
-    request('pr.current', { refresh: pushed }).then(
-      (pr) => live && setFound({ branch, pr }),
-      () => live && setFound({ branch, pr: null })
-    )
+    void fetchPullRequest(cacheKey, shouldRefresh).then((pr) => {
+      if (live) setFound({ key: cacheKey, pr })
+    })
     return () => {
       live = false
     }
-  }, [branch, onGitHub, pushed])
+  }, [branch, cacheKey, onGitHub, shouldRefresh])
 
-  return found && found.branch === branch && onGitHub ? found.pr : null
+  if (!branch || !onGitHub) return null
+  if (found.key === cacheKey) return found.pr
+  return prCache.get(cacheKey) ?? null
 }
 
 const CHECKS = {
@@ -127,22 +175,25 @@ function PullRequestCard({ pr }: { pr: PullRequest }) {
   )
 }
 
-function NoChanges({ repo }: { repo: RepoSnapshot }) {
+export function NoChanges({ repo, compact = false }: { repo: RepoSnapshot; compact?: boolean }) {
+  const syncing = useStore((state) => state.sync) !== null
   const upstream = repo.head.kind === 'branch' ? repo.head.upstream : null
   const branch = repo.head.kind === 'branch' ? repo.head.name : null
   const remote = repo.remote
   const pr = usePullRequest(repo)
-  const prUrl = remote && branch && upstream && !pr ? pullRequestUrl(remote, branch) : null
+  const hasLiveUpstream = upstream !== null && !upstream.gone
+  const needsPublish = remote !== null && branch !== null && (!upstream || upstream.gone)
+  const prUrl = remote && branch && hasLiveUpstream && !pr ? pullRequestUrl(remote, branch) : null
   const remoteName = remote?.name ?? 'origin'
   const hasSuggestions =
-    (upstream !== null && (upstream.ahead > 0 || upstream.behind > 0)) ||
-    (remote !== null && branch !== null && upstream === null) ||
+    (hasLiveUpstream && (upstream.ahead > 0 || upstream.behind > 0)) ||
+    needsPublish ||
     prUrl !== null ||
     Boolean(remote?.webUrl)
 
   if (repo.files.length > 0) {
     return (
-      <div className="no-changes">
+      <div className="no-changes" data-compact={compact || undefined}>
         {pr ? <PullRequestCard pr={pr} /> : null}
         <p className="muted">Select a file to see its changes.</p>
       </div>
@@ -150,9 +201,9 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
   }
 
   return (
-    <div className="no-changes">
+    <div className="no-changes" data-compact={compact || undefined}>
       <div className="no-changes-head">
-        <PartyPopper size={28} />
+        <PartyPopper size={compact ? 22 : 28} />
         <h2>No local changes</h2>
         <p className="muted">
           Everything in <strong>{repo.repoName}</strong> is committed.
@@ -161,7 +212,7 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
       </div>
       {pr ? <PullRequestCard pr={pr} /> : null}
       <div className="suggestions">
-        {upstream && upstream.behind > 0 ? (
+        {hasLiveUpstream && upstream.behind > 0 ? (
           <Suggestion
             icon={<ArrowDown size={18} />}
             title={`Pull ${plural(upstream.behind, 'commit')} from ${remoteName}`}
@@ -171,6 +222,7 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
                 type="button"
                 className="button"
                 data-variant="primary"
+                disabled={syncing}
                 onClick={() => void sync('pull')}
               >
                 Pull
@@ -178,7 +230,7 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
             }
           />
         ) : null}
-        {upstream && upstream.ahead > 0 ? (
+        {hasLiveUpstream && upstream.ahead > 0 ? (
           <Suggestion
             icon={<ArrowUp size={18} />}
             title={`Push ${plural(upstream.ahead, 'commit')} to ${remoteName}`}
@@ -188,6 +240,7 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
                 type="button"
                 className="button"
                 data-variant="primary"
+                disabled={syncing}
                 onClick={() => void sync('push')}
               >
                 Push
@@ -195,19 +248,24 @@ function NoChanges({ repo }: { repo: RepoSnapshot }) {
             }
           />
         ) : null}
-        {remote && branch && !upstream ? (
+        {needsPublish ? (
           <Suggestion
             icon={<CloudUpload size={18} />}
-            title="Publish your branch"
-            body={`${branch} only exists on this computer. Publish it to share it and open a pull request.`}
+            title={upstream?.gone ? 'Republish your branch' : 'Publish your branch'}
+            body={
+              upstream?.gone
+                ? `The upstream branch for ${branch} was deleted on ${remoteName}. Republish it to push your work.`
+                : `${branch} only exists on this computer. Publish it to share it and open a pull request.`
+            }
             action={
               <button
                 type="button"
                 className="button"
                 data-variant="primary"
+                disabled={syncing}
                 onClick={() => void publish()}
               >
-                Publish
+                {upstream?.gone ? 'Republish' : 'Publish'}
               </button>
             }
           />
@@ -249,32 +307,62 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
   const focus = useStore((state) => state.changesFocus)
   const revision = useStore((state) => state.revision)
   const index = focus?.kind === 'stash' ? focus.index : 0
-  const [stashes, setStashes] = useState<Stash[]>([])
-  const [files, setFiles] = useState<ChangedFile[] | null>(null)
+  const [stashes, setStashes] = useState<Stash[] | null>(null)
+  const [loaded, setLoaded] = useState<{ key: string; files: ChangedFile[] } | null>(null)
+  const [busy, setBusy] = useState(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `revision` reloads after any change
   useEffect(() => {
-    request('stash.list', {}).then(setStashes, () => setStashes([]))
+    let live = true
+    request('stash.list', {}).then(
+      (list) => live && setStashes(list),
+      () => live && setStashes([])
+    )
+    return () => {
+      live = false
+    }
   }, [revision, repo.stashCount])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new stash list means a stash moved under `index`
   useEffect(() => {
+    if (stashes !== null && stashes.length === 0) focusChanges(null)
+  }, [stashes])
+
+  const stash = stashes?.find((item) => item.index === index) ?? null
+  const stashIndex = stash?.index ?? null
+  const stashKey = stash ? `${stash.index}:${stash.sha}` : null
+
+  useEffect(() => {
+    if (stashIndex === null || !stashKey) return
     let current = true
-    setFiles(null)
-    request('stash.files', { index }).then(
+    request('stash.files', { index: stashIndex }).then(
       (list) => {
-        if (current) setFiles(list)
+        if (current) setLoaded({ key: stashKey, files: list })
       },
       () => {
-        if (current) setFiles([])
+        if (current) setLoaded({ key: stashKey, files: [] })
       }
     )
     return () => {
       current = false
     }
-  }, [index, stashes])
+  }, [stashIndex, stashKey])
 
-  const stash = stashes.find((item) => item.index === index) ?? null
+  const files = stashKey && loaded?.key === stashKey ? loaded.files : null
+
+  const apply = async (drop: boolean) => {
+    if (busy) return
+    setBusy(true)
+    const done = await run(
+      'stash.apply',
+      { index, drop, ...(stash ? { sha: stash.sha } : {}) },
+      drop
+        ? { title: 'Could not restore the stash', success: 'Stash restored' }
+        : { title: 'Could not apply the stash', success: 'Stash applied' }
+    )
+    setBusy(false)
+    if (done && drop) focusChanges(null)
+  }
+
   const header = (
     <div className="detail-head">
       {leading}
@@ -285,8 +373,8 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
           value={index}
           onChange={(event) => focusChanges({ kind: 'stash', index: Number(event.target.value) })}
         >
-          {stashes.map((item) => (
-            <option key={item.ref} value={item.index}>
+          {(stashes ?? []).map((item) => (
+            <option key={item.sha || item.ref} value={item.index}>
               {item.message || item.ref}
             </option>
           ))}
@@ -302,6 +390,7 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
         <button
           type="button"
           className="button"
+          disabled={busy || !stash}
           onClick={() =>
             openDialog({
               kind: 'confirm',
@@ -310,12 +399,21 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
               confirmLabel: 'Discard stash',
               destructive: true,
               onConfirm: async () => {
+                setBusy(true)
                 const done = await run(
                   'stash.drop',
-                  { index },
+                  { index, ...(stash ? { sha: stash.sha } : {}) },
                   { title: 'Could not discard the stash', success: 'Stash discarded' }
                 )
-                if (done) focusChanges(null)
+                setBusy(false)
+                if (done) {
+                  const remaining = (stashes?.length ?? repo.stashCount) - 1
+                  if (remaining > 0) {
+                    focusChanges({ kind: 'stash', index: Math.min(index, remaining - 1) })
+                  } else {
+                    focusChanges(null)
+                  }
+                }
               }
             })
           }
@@ -325,13 +423,8 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
         <button
           type="button"
           className="button"
-          onClick={() =>
-            void run(
-              'stash.apply',
-              { index, drop: false },
-              { title: 'Could not apply the stash', success: 'Stash applied' }
-            )
-          }
+          disabled={busy || !stash}
+          onClick={() => void apply(false)}
         >
           Apply
         </button>
@@ -339,18 +432,23 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
           type="button"
           className="button"
           data-variant="primary"
+          disabled={busy || !stash}
           title="Apply the changes and remove the stash"
-          onClick={async () => {
-            const done = await run(
-              'stash.apply',
-              { index, drop: true },
-              { title: 'Could not restore the stash', success: 'Stash restored' }
-            )
-            if (done) focusChanges(null)
-          }}
+          onClick={() => void apply(true)}
         >
           Restore
         </button>
+        {!leading ? (
+          <button
+            type="button"
+            className="icon-button"
+            title="Close stashed changes"
+            aria-label="Close stashed changes"
+            onClick={() => focusChanges(null)}
+          >
+            <X size={14} />
+          </button>
+        ) : null}
       </div>
     </div>
   )
@@ -367,9 +465,15 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
   }
   return (
     <MultiFileDiff
-      key={`${index}:${stash?.ref ?? ''}`}
+      key={stash?.sha ?? String(index)}
       files={files}
-      sourceFor={(file) => ({ kind: 'stash', index, path: file.path })}
+      sourceFor={(file) => ({
+        kind: 'stash',
+        index,
+        ...(stash ? { sha: stash.sha } : {}),
+        path: file.path,
+        ...(file.oldPath ? { oldPath: file.oldPath } : {})
+      })}
       header={header}
     />
   )

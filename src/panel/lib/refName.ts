@@ -3,16 +3,23 @@
 
 /** Turns what was typed into a usable name, as GitHub Desktop does: spaces become dashes. */
 export function sanitizeRefName(input: string): string {
-  return input
+  let clean = input
     .trim()
     .replace(/\s+/g, '-')
     .replace(/[~^:?*[\\\p{Cc}]+/gu, '-')
-    .replace(/\.{2,}/g, '.')
-    .replace(/\/{2,}/g, '/')
-    .replace(/^[-/.]+/, '')
-    .replace(/[/.]+$/, '')
-    .replace(/\.lock$/, '')
-    .replace(/@\{/g, '-')
+  let previous = ''
+  while (clean !== previous) {
+    previous = clean
+    clean = clean
+      .replace(/@\{/g, '-')
+      .replace(/\.{2,}/g, '.')
+      .replace(/\.lock(?=\/|$)/g, '')
+      .replace(/\/\./g, '/')
+      .replace(/\/{2,}/g, '/')
+      .replace(/^[-/.]+/, '')
+      .replace(/[/.]+$/, '')
+  }
+  return clean
 }
 
 export function refNameError(name: string, existing: readonly string[]): string | null {

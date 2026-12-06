@@ -20,16 +20,24 @@ import {
 } from '../../shared/diff/parse'
 import type { FileDiff } from '../../shared/model'
 import { copyText } from '../lib/clipboard'
-import { formatBytes, splitPath } from '../lib/format'
+import { formatBytes, plural, splitPath } from '../lib/format'
 import { type NoteSource, notesFor, sourceKey, startDraft, useNotes } from '../state/notes'
-import { type Inclusion, run, setInclusion, toast, updatePrefs, useStore } from '../state/store'
+import {
+  type Inclusion,
+  openDialog,
+  run,
+  setInclusion,
+  toast,
+  updatePrefs,
+  useStore
+} from '../state/store'
 import { openMenuBelow } from '../ui/Menu'
 import { PathLabel } from '../ui/PathLabel'
 import { ConflictView } from './ConflictView'
 import { ImageDiff } from './ImageDiff'
 import { NoteCard, NoteComposer } from './NoteRows'
 import { type DiffNavigator, type DiffReview, type LineSelection, TextDiff } from './TextDiff'
-import { type DiffSource, sourcePath, useDiff, useHighlights } from './useDiff'
+import { type DiffSource, sourceOldPath, sourcePath, useDiff, useHighlights } from './useDiff'
 
 type Props = {
   source: DiffSource
@@ -53,6 +61,7 @@ export function DiffPane({ source, selectable, leading }: Props) {
     <section className="diff-pane" aria-label={`Diff of ${path}`}>
       <DiffHeader
         source={source}
+        diffKind={diff?.kind ?? null}
         patch={patch}
         leading={leading}
         navigator={navigable ? navigator : null}
@@ -73,6 +82,7 @@ export function DiffPane({ source, selectable, leading }: Props) {
             diff={load.diff}
             patch={patch}
             selectable={selectable && !prefs.ignoreWhitespace}
+            whitespaceHidden={selectable && prefs.ignoreWhitespace}
             navigator={navigator}
           />
         )}
@@ -83,11 +93,13 @@ export function DiffPane({ source, selectable, leading }: Props) {
 
 function DiffHeader({
   source,
+  diffKind,
   patch,
   leading,
   navigator
 }: {
   source: DiffSource
+  diffKind: FileDiff['kind'] | null
   patch: ParsedPatch | null
   leading?: React.ReactNode
   /** Present when the diff has changes to step through. */
@@ -95,15 +107,33 @@ function DiffHeader({
 }) {
   const prefs = useStore((state) => state.prefs)
   const path = sourcePath(source)
-  const oldPath = source.kind === 'stash' ? undefined : source.file.oldPath
+  const oldPath = sourceOldPath(source)
+  const isText = diffKind === null || diffKind === 'text'
 
   const more = (event: React.MouseEvent<HTMLButtonElement>) =>
     openMenuBelow(event.currentTarget, [
-      {
-        label: prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes',
-        onSelect: () => updatePrefs({ ignoreWhitespace: !prefs.ignoreWhitespace })
-      },
-      { separator: true },
+      ...(isText
+        ? [
+            {
+              label: prefs.diffLayout === 'split' ? 'Unified diff' : 'Side-by-side diff',
+              onSelect: () =>
+                updatePrefs({ diffLayout: prefs.diffLayout === 'split' ? 'unified' : 'split' })
+            },
+            {
+              label: prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes',
+              onSelect: () => updatePrefs({ ignoreWhitespace: !prefs.ignoreWhitespace })
+            },
+            {
+              label: prefs.fullFile ? 'Show only the changes' : 'Show the whole file',
+              onSelect: () => updatePrefs({ fullFile: !prefs.fullFile })
+            },
+            {
+              label: prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines',
+              onSelect: () => updatePrefs({ wrapLines: !prefs.wrapLines })
+            },
+            { separator: true as const }
+          ]
+        : []),
       {
         label: 'Copy file path',
         icon: Copy,
@@ -129,8 +159,8 @@ function DiffHeader({
       </div>
       {patch && (patch.additions > 0 || patch.deletions > 0) ? (
         <span className="diff-stats">
-          <span className="stat-add">+{patch.additions}</span>
-          <span className="stat-del">−{patch.deletions}</span>
+          {patch.additions > 0 ? <span className="stat-add">+{patch.additions}</span> : null}
+          {patch.deletions > 0 ? <span className="stat-del">−{patch.deletions}</span> : null}
         </span>
       ) : null}
       <button
@@ -162,47 +192,59 @@ function DiffHeader({
           </button>
         </div>
       ) : null}
-      <div className="segmented" role="group" aria-label="Diff layout">
-        <button
-          type="button"
-          aria-pressed={prefs.diffLayout === 'unified'}
-          title="Unified"
-          onClick={() => updatePrefs({ diffLayout: 'unified' })}
-        >
-          <Rows3 size={14} />
-        </button>
-        <button
-          type="button"
-          aria-pressed={prefs.diffLayout === 'split'}
-          title="Side by side"
-          onClick={() => updatePrefs({ diffLayout: 'split' })}
-        >
-          <Columns2 size={14} />
-        </button>
-      </div>
+      {isText ? (
+        <>
+          <div className="segmented diff-ctl-layout" role="group" aria-label="Diff layout">
+            <button
+              type="button"
+              aria-pressed={prefs.diffLayout === 'unified'}
+              title="Unified"
+              aria-label="Unified diff"
+              onClick={() => updatePrefs({ diffLayout: 'unified' })}
+            >
+              <Rows3 size={14} />
+            </button>
+            <button
+              type="button"
+              aria-pressed={prefs.diffLayout === 'split'}
+              title="Side by side"
+              aria-label="Side-by-side diff"
+              onClick={() => updatePrefs({ diffLayout: 'split' })}
+            >
+              <Columns2 size={14} />
+            </button>
+          </div>
+          <button
+            type="button"
+            className="icon-button diff-ctl-secondary"
+            aria-pressed={prefs.fullFile}
+            title={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
+            aria-label={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
+            onClick={() => updatePrefs({ fullFile: !prefs.fullFile })}
+          >
+            <FileText size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-button diff-ctl-secondary"
+            aria-pressed={prefs.wrapLines}
+            title={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
+            aria-label={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
+            onClick={() => updatePrefs({ wrapLines: !prefs.wrapLines })}
+          >
+            <WrapText size={14} />
+          </button>
+        </>
+      ) : null}
       <button
         type="button"
         className="icon-button"
-        aria-pressed={prefs.fullFile}
-        title={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
-        onClick={() => updatePrefs({ fullFile: !prefs.fullFile })}
-      >
-        <FileText size={14} />
-      </button>
-      <button
-        type="button"
-        className="icon-button"
-        aria-pressed={prefs.wrapLines}
-        title={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
-        onClick={() => updatePrefs({ wrapLines: !prefs.wrapLines })}
-      >
-        <WrapText size={14} />
-      </button>
-      <button
-        type="button"
-        className="icon-button"
-        title="More"
+        data-active={prefs.ignoreWhitespace || undefined}
+        title={
+          prefs.ignoreWhitespace ? 'More diff options (whitespace hidden)' : 'More diff options'
+        }
         aria-label="More diff options"
+        aria-haspopup="menu"
         onClick={more}
       >
         <MoreHorizontal size={14} />
@@ -217,6 +259,7 @@ export function DiffContent(props: {
   diff: FileDiff
   patch: ParsedPatch | null
   selectable: boolean
+  whitespaceHidden?: boolean
   navigator: RefObject<DiffNavigator | null> | null
   /** Part of a page of several files: grows to full height and never scrolls itself. */
   inline?: boolean
@@ -235,7 +278,9 @@ export function DiffContent(props: {
     () => ({
       notes: notes.filter((note) => note.anchor.kind === 'lines'),
       draft: ownDraft?.anchor.kind === 'lines' ? ownDraft : null,
-      begin: (anchor) => startDraft({ source, path, anchor })
+      begin: (anchor) => startDraft({ source, path, anchor }),
+      sourceKey: sourceKey(source),
+      path
     }),
     [notes, ownDraft, source, path]
   )
@@ -243,12 +288,24 @@ export function DiffContent(props: {
   const fileDraft = ownDraft?.anchor.kind === 'file' ? ownDraft : null
   return (
     <>
+      {props.whitespaceHidden && props.diff.kind === 'text' ? (
+        <div className="diff-notice">
+          <span>Whitespace changes are hidden. Line selection is off.</span>
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => updatePrefs({ ignoreWhitespace: false })}
+          >
+            Show whitespace
+          </button>
+        </div>
+      ) : null}
       {fileNotes.length > 0 || fileDraft ? (
         <div className="file-notes">
           {fileNotes.map((note) => (
             <NoteCard key={note.id} note={note} />
           ))}
-          {fileDraft ? <NoteComposer draft={fileDraft} /> : null}
+          {fileDraft ? <NoteComposer key={fileDraft.id ?? 'file:new'} draft={fileDraft} /> : null}
         </div>
       ) : null}
       <DiffBody {...props} review={review} />
@@ -260,7 +317,7 @@ function sourceIdentity(source: DiffSource): string {
   return source.kind === 'commit'
     ? `c:${source.sha}`
     : source.kind === 'stash'
-      ? `s:${source.index}`
+      ? `s:${source.sha ?? source.index}`
       : 'w'
 }
 
@@ -271,7 +328,7 @@ export function noteSourceOf(source: DiffSource): NoteSource {
     case 'commit':
       return { kind: 'commit', sha: source.sha, shortSha: source.sha.slice(0, 7) }
     case 'stash':
-      return { kind: 'stash', index: source.index }
+      return { kind: 'stash', index: source.index, ...(source.sha ? { sha: source.sha } : {}) }
   }
 }
 
@@ -294,30 +351,70 @@ function DiffBody({
 }) {
   const prefs = useStore((state) => state.prefs)
   const path = sourcePath(source)
+  const oldPath = sourceOldPath(source)
   const textSides = diff.kind === 'text' ? diff : null
-  const highlights = useHighlights(path, textSides?.oldText ?? null, textSides?.newText ?? null)
-  const selection = useLineSelection(
+  const highlights = useHighlights(
+    path,
+    textSides?.oldText ?? null,
+    textSides?.newText ?? null,
+    oldPath
+  )
+  const wholeFileOnly =
     source.kind === 'working' &&
-      selectable &&
-      patch &&
-      diff.kind === 'text' &&
-      supportsLineSelection(patch)
-      ? { path, patch, hash: diff.hash }
-      : null
+    (source.file.kind === 'renamed' ||
+      source.file.kind === 'copied' ||
+      source.file.kind === 'typechange')
+  const canSelectLines =
+    source.kind === 'working' &&
+    selectable &&
+    !wholeFileOnly &&
+    patch !== null &&
+    diff.kind === 'text' &&
+    supportsLineSelection(patch)
+
+  const selection = useLineSelection(canSelectLines ? { path, patch, hash: diff.hash } : null)
+
+  const canDiscardHunk =
+    canSelectLines && source.kind === 'working' && source.file.kind !== 'deleted'
+  const workingFile = source.kind === 'working' ? source.file : null
+  const diffHash = diff.kind === 'text' ? diff.hash : ''
+
+  const onDiscardHunk = useCallback(
+    (ordinals: number[]) => {
+      if (!workingFile || ordinals.length === 0) return
+      openDialog({
+        kind: 'confirm',
+        title: `Discard ${plural(ordinals.length, 'changed line')}?`,
+        body: `Reverts this hunk in ${splitPath(workingFile.path).name} back to HEAD. This cannot be undone.`,
+        confirmLabel: 'Discard hunk',
+        destructive: true,
+        onConfirm: async () => {
+          await run(
+            'changes.discardLines',
+            { file: workingFile, hash: diffHash, lines: ordinals },
+            { title: 'Could not discard the hunk', success: 'Hunk discarded' }
+          )
+        }
+      })
+    },
+    [workingFile, diffHash]
   )
 
   switch (diff.kind) {
     case 'text': {
-      if (!patch || patch.hunks.length === 0) return <NoTextChange patch={patch} diff={diff} />
+      if (!patch || patch.hunks.length === 0) {
+        return <NoTextChange patch={patch} diff={diff} ignoreWhitespace={prefs.ignoreWhitespace} />
+      }
       return (
         <TextDiff
-          key={diff.hash}
+          key={`${sourceIdentity(source)}:${path}`}
           patch={patch}
           newText={diff.newText}
           highlights={highlights}
           layout={prefs.diffLayout}
           wrap={prefs.wrapLines}
           selection={selection}
+          onDiscardHunk={canDiscardHunk ? onDiscardHunk : undefined}
           fullFile={prefs.fullFile}
           navigator={navigator}
           inline={inline}
@@ -361,21 +458,35 @@ function DiffBody({
 
 function NoTextChange({
   patch,
-  diff
+  diff,
+  ignoreWhitespace
 }: {
   patch: ParsedPatch | null
   diff: Extract<FileDiff, { kind: 'text' }>
+  ignoreWhitespace: boolean
 }) {
+  const onlyWhitespace = ignoreWhitespace && !patch?.modeChange && !patch?.isRename
   const message = patch?.modeChange
     ? `File mode changed from ${patch.modeChange.from} to ${patch.modeChange.to}.`
     : patch?.isRename
       ? 'The file was renamed without changes.'
-      : diff.newText === '' || diff.oldText === ''
-        ? 'The file is empty.'
-        : 'No changes to show.'
+      : onlyWhitespace
+        ? 'Only whitespace changed in this file.'
+        : diff.newText === '' || diff.oldText === ''
+          ? 'The file is empty.'
+          : 'No changes to show.'
   return (
     <div className="diff-message">
       <p>{message}</p>
+      {onlyWhitespace ? (
+        <button
+          type="button"
+          className="button"
+          onClick={() => updatePrefs({ ignoreWhitespace: false })}
+        >
+          Show whitespace changes
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -408,12 +519,13 @@ function useLineSelection(
   const set = useCallback(
     (ordinals: number[], include: boolean) => {
       if (!patch) return
+      const total = patch.changedLineCount
       const next = new Set(selected)
       for (const ordinal of ordinals) {
+        if (ordinal < 0 || ordinal >= total) continue
         if (include) next.add(ordinal)
         else next.delete(ordinal)
       }
-      const total = patch.changedLineCount
       const value: Inclusion =
         next.size === total
           ? { kind: 'all' }

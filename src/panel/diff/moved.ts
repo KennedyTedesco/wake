@@ -78,7 +78,14 @@ export function findMoves(patch: ParsedPatch): Map<number, Move> {
       while (true) {
         const del = dels[d + length]
         const add = adds[candidate + length]
-        if (!del || !add || key(del.line.text) !== key(add.line.text)) break
+        if (
+          !del ||
+          !add ||
+          moves.has(del.line.ordinal) ||
+          moves.has(add.line.ordinal) ||
+          key(del.line.text) !== key(add.line.text)
+        )
+          break
         if (length > 0 && !consecutive(dels[d + length - 1]?.line, del.line)) break
         if (length > 0 && !consecutive(adds[candidate + length - 1]?.line, add.line)) break
         length++

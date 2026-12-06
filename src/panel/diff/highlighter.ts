@@ -5,11 +5,21 @@ export type { Token }
 
 // Past this size a file is shown without colors: tokenizing it would cost more than it helps.
 const MAX_HIGHLIGHT_BYTES = 512 * 1024
+const MAX_CACHE_ENTRIES = 24
 
 let worker: Worker | null = null
 let nextId = 0
 const pending = new Map<number, (lines: Token[][] | null) => void>()
 const cache = new Map<string, Promise<Token[][] | null>>()
+
+function resetWorker(): void {
+  if (worker) {
+    worker.terminate()
+    worker = null
+  }
+  for (const resolve of pending.values()) resolve(null)
+  pending.clear()
+}
 
 function getWorker(): Worker {
   if (!worker) {
@@ -18,6 +28,8 @@ function getWorker(): Worker {
       pending.get(event.data.id)?.(event.data.lines)
       pending.delete(event.data.id)
     }
+    worker.onerror = () => resetWorker()
+    worker.onmessageerror = () => resetWorker()
   }
   return worker
 }
@@ -27,20 +39,32 @@ export function highlightFile(path: string, text: string): Promise<Token[][] | n
   const language = languageOf(path)
   if (!language || text.length > MAX_HIGHLIGHT_BYTES) return Promise.resolve(null)
   const key = `${language}\u0000${text}`
-  let result = cache.get(key)
-  if (!result) {
-    const { promise, resolve } = Promise.withResolvers<Token[][] | null>()
-    const id = nextId++
-    pending.set(id, resolve)
+  const cached = cache.get(key)
+  if (cached) {
+    // Refresh recency for LRU eviction.
+    cache.delete(key)
+    cache.set(key, cached)
+    return cached
+  }
+  const { promise, resolve } = Promise.withResolvers<Token[][] | null>()
+  const id = nextId++
+  pending.set(id, resolve)
+  try {
     const request: HighlightRequest = { id, language, text }
     getWorker().postMessage(request)
-    result = promise
-    cache.set(key, result)
-    // A handful of files is enough: the person moves between a few at a time.
-    if (cache.size > 24) {
-      const oldest = cache.keys().next().value
-      if (oldest !== undefined) cache.delete(oldest)
-    }
+  } catch {
+    pending.delete(id)
+    resolve(null)
+    return promise
   }
-  return result
+  const guarded = promise.then((lines) => {
+    if (lines === null && cache.get(key) === guarded) cache.delete(key)
+    return lines
+  })
+  cache.set(key, guarded)
+  if (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  return guarded
 }

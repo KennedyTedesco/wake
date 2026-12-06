@@ -20,12 +20,32 @@ export type MenuItem =
     }
   | { separator: true }
 
-type OpenMenu = { x: number; y: number; items: MenuItem[]; minWidth?: number }
+type OpenMenu = {
+  x: number
+  y: number
+  items: MenuItem[]
+  minWidth?: number
+  returnFocus?: HTMLElement | null
+}
 
 const useMenuStore = create<{ menu: OpenMenu | null }>(() => ({ menu: null }))
 
-export function openMenuAt(x: number, y: number, items: MenuItem[], minWidth?: number): void {
-  useMenuStore.setState({ menu: { x, y, items, ...(minWidth ? { minWidth } : {}) } })
+export function isMenuOpen(): boolean {
+  return useMenuStore.getState().menu !== null
+}
+
+export function openMenuAt(
+  x: number,
+  y: number,
+  items: MenuItem[],
+  minWidth?: number,
+  returnFocus?: HTMLElement | null
+): void {
+  const trigger =
+    returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  useMenuStore.setState({
+    menu: { x, y, items, ...(minWidth ? { minWidth } : {}), returnFocus: trigger }
+  })
 }
 
 /** For `onContextMenu`: opens the menu at the pointer. */
@@ -40,11 +60,13 @@ export function contextMenu(items: MenuItem[] | (() => MenuItem[])) {
 /** Opens the menu under an element, such as a button with a chevron. */
 export function openMenuBelow(element: HTMLElement, items: MenuItem[]): void {
   const box = element.getBoundingClientRect()
-  openMenuAt(box.left, box.bottom + 4, items, box.width)
+  openMenuAt(box.left, box.bottom + 4, items, box.width, element)
 }
 
-function closeMenu() {
+export function closeMenu(restoreFocus = false) {
+  const trigger = useMenuStore.getState().menu?.returnFocus
   useMenuStore.setState({ menu: null })
+  if (restoreFocus && trigger?.isConnected) trigger.focus()
 }
 
 export function MenuHost() {
@@ -69,7 +91,7 @@ export function MenuHost() {
 
   useEffect(() => {
     if (!menu) return
-    const close = () => closeMenu()
+    const close = () => closeMenu(false)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     return () => {
@@ -86,18 +108,33 @@ export function MenuHost() {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') {
       event.preventDefault()
-      closeMenu()
+      event.stopPropagation()
+      closeMenu(true)
+    } else if (event.key === 'Tab') {
+      closeMenu(false)
+    } else if (event.key === 'Home' && selectable.length > 0) {
+      event.preventDefault()
+      setActive(selectable[0] ?? -1)
+    } else if (event.key === 'End' && selectable.length > 0) {
+      event.preventDefault()
+      setActive(selectable.at(-1) ?? -1)
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
+      if (selectable.length === 0) return
       const at = selectable.indexOf(active)
       const step = event.key === 'ArrowDown' ? 1 : -1
-      const next = selectable[(at + step + selectable.length) % selectable.length]
+      const next =
+        at < 0
+          ? step > 0
+            ? selectable[0]
+            : selectable.at(-1)
+          : selectable[(at + step + selectable.length) % selectable.length]
       if (next !== undefined) setActive(next)
     } else if (event.key === 'Enter' || event.key === ' ') {
       const item = menu.items[active]
-      if (item && !('separator' in item)) {
+      if (item && !('separator' in item) && !item.disabled) {
         event.preventDefault()
-        closeMenu()
+        closeMenu(false)
         item.onSelect()
       }
     }
@@ -107,13 +144,14 @@ export function MenuHost() {
     // biome-ignore lint/a11y/noStaticElementInteractions: the backdrop only catches clicks outside; Escape closes the menu
     <div
       className="menu-backdrop"
-      onMouseDown={closeMenu}
+      onMouseDown={() => closeMenu(true)}
       onContextMenu={(event) => event.preventDefault()}
     >
       <div
         ref={ref}
         className="menu"
         role="menu"
+        aria-activedescendant={active >= 0 ? `menu-item-${active}` : undefined}
         tabIndex={-1}
         style={{
           left: position?.left ?? menu.x,
@@ -132,15 +170,19 @@ export function MenuHost() {
           return (
             <button
               type="button"
-              key={item.label}
+              // biome-ignore lint/suspicious/noArrayIndexKey: menu items can share labels across groups
+              key={`${index}:${item.label}`}
+              id={`menu-item-${index}`}
               role="menuitem"
+              tabIndex={-1}
               className="menu-item"
               data-active={index === active || undefined}
               data-destructive={item.destructive || undefined}
               disabled={item.disabled}
               onMouseEnter={() => setActive(index)}
+              onFocus={() => setActive(index)}
               onClick={() => {
-                closeMenu()
+                closeMenu(false)
                 item.onSelect()
               }}
             >

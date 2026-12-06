@@ -1,21 +1,39 @@
 :root {
+  --diff-add-bg: color-mix(in oklch, var(--green) 11%, var(--bg));
+  --diff-add-word: color-mix(in oklch, var(--green) 26%, var(--bg));
+  --diff-add-gutter: color-mix(in oklch, var(--green) 19%, var(--bg));
+  --diff-del-bg: color-mix(in oklch, var(--red) 10%, var(--bg));
+  --diff-del-word: color-mix(in oklch, var(--red) 25%, var(--bg));
+  --diff-del-gutter: color-mix(in oklch, var(--red) 18%, var(--bg));
+  --diff-hunk-bg: color-mix(in oklch, var(--blue) 8%, var(--bg));
+  --diff-select: var(--blue);
+  --diff-selected-gutter: color-mix(in oklch, var(--blue) 18%, var(--bg));
+  --diff-selected-gutter-fg: var(--blue);
+  --diff-line: 20px;
+  --diff-move: var(--purple);
+  --diff-move-bg: color-mix(in oklch, var(--diff-move) 10%, var(--bg));
+  --diff-move-gutter: color-mix(in oklch, var(--diff-move) 19%, var(--bg));
+  /* Review notes: amber, like a highlighter, apart from the blue of the commit selection. */
+  --note: oklch(0.6 0.15 72);
+  --note-fg: oklch(0.99 0 none);
+  --note-tint: color-mix(in oklch, oklch(0.78 0.15 80) 18%, transparent);
+}
+
+:root.dark,
+html.dark {
   --diff-add-bg: color-mix(in oklch, var(--green) 13%, var(--bg));
-  --diff-add-word: color-mix(in oklch, var(--green) 34%, var(--bg));
+  --diff-add-word: color-mix(in oklch, var(--green) 32%, var(--bg));
   --diff-add-gutter: color-mix(in oklch, var(--green) 22%, var(--bg));
   --diff-del-bg: color-mix(in oklch, var(--red) 12%, var(--bg));
-  --diff-del-word: color-mix(in oklch, var(--red) 32%, var(--bg));
-  --diff-del-gutter: color-mix(in oklch, var(--red) 20%, var(--bg));
-  --diff-hunk-bg: color-mix(in oklch, var(--blue) 9%, var(--bg));
-  --diff-selected-gutter: color-mix(in oklch, var(--blue) 62%, var(--bg));
-  --diff-select: var(--blue);
-  --diff-line: 20px;
-  --diff-move: oklch(0.64 0.15 300);
+  --diff-del-word: color-mix(in oklch, var(--red) 30%, var(--bg));
+  --diff-del-gutter: color-mix(in oklch, var(--red) 21%, var(--bg));
+  --diff-selected-gutter: color-mix(in oklch, var(--blue) 26%, var(--bg));
+  --diff-selected-gutter-fg: oklch(0.92 0.04 250);
   --diff-move-bg: color-mix(in oklch, var(--diff-move) 13%, var(--bg));
   --diff-move-gutter: color-mix(in oklch, var(--diff-move) 24%, var(--bg));
-  /* Review notes: amber, like a highlighter, apart from the blue of the commit selection. */
   --note: oklch(0.8 0.15 80);
-  --note-fg: oklch(0.22 0.03 80);
-  --note-tint: color-mix(in oklch, var(--note) 16%, transparent);
+  --note-fg: oklch(0.2 0.03 80);
+  --note-tint: color-mix(in oklch, var(--note) 15%, transparent);
 }
 
 .diff-pane {
@@ -27,12 +45,39 @@
 }
 
 .diff-header {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 8px;
   block-size: 38px;
   padding-inline: 10px 6px;
   border-block-end: 1px solid var(--border);
+  flex: none;
+}
+
+@container (max-width: 390px) {
+  .diff-header .diff-ctl-secondary {
+    display: none;
+  }
+}
+
+@container (max-width: 360px) {
+  .diff-header .diff-ctl-layout {
+    display: none;
+  }
+}
+
+.diff-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 5px 12px;
+  border-block-end: 1px solid var(--border);
+  background: color-mix(in oklch, var(--blue) 8%, var(--bg));
+  color: var(--muted-fg);
+  font-size: var(--text-xs);
   flex: none;
 }
 
@@ -188,7 +233,8 @@
 
 .diff-scroll[data-selectable] [data-selected] > .gutter {
   background: var(--diff-selected-gutter);
-  color: oklch(0.99 0 none);
+  color: var(--diff-selected-gutter-fg);
+  font-weight: 600;
   box-shadow: inset 3px 0 0 var(--diff-select);
 }
 
@@ -320,7 +366,12 @@ html.dark .tok {
 }
 
 :is(.diff-scroll, .diff-inline)[data-layout="split"] .gutter {
-  position: static;
+  position: relative;
+}
+
+:is(.diff-scroll, .diff-inline)[data-selecting-side="old"] .half[data-side="new"],
+:is(.diff-scroll, .diff-inline)[data-selecting-side="new"] .half[data-side="old"] {
+  user-select: none;
 }
 
 .hunk {
@@ -374,6 +425,7 @@ html.dark .tok {
 }
 
 .hunk-text {
+  flex: 1;
   white-space: pre;
   overflow: clip;
   text-overflow: ellipsis;
@@ -405,6 +457,45 @@ html.dark .tok {
 
 .hunk-toggle:active {
   scale: 0.96;
+}
+
+.hunk-discard {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  block-size: 18px;
+  margin-inline-end: 8px;
+  padding-inline: 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-fg);
+  font-family: var(--font);
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+
+.hunk-discard:focus-visible {
+  opacity: 1;
+  color: var(--red);
+  border-color: color-mix(in oklch, var(--red) 40%, transparent);
+}
+
+.hunk-discard:active {
+  scale: 0.96;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hunk:hover .hunk-discard {
+    opacity: 1;
+  }
+  .hunk-discard:hover {
+    color: var(--red);
+    background: color-mix(in oklch, var(--red) 12%, transparent);
+    border-color: color-mix(in oklch, var(--red) 35%, transparent);
+  }
 }
 
 /* ---------- images ---------- */
@@ -439,11 +530,11 @@ html.dark .tok {
   max-block-size: 60vh;
   border: 2px solid var(--diff-add-gutter);
   border-radius: 4px;
-  background-color: oklch(0.96 0 none);
+  background-color: var(--surface);
   background-image: conic-gradient(
-    oklch(0.88 0 none) 25%,
+    color-mix(in oklch, var(--fg) 8%, transparent) 25%,
     transparent 0 50%,
-    oklch(0.88 0 none) 0 75%,
+    color-mix(in oklch, var(--fg) 8%, transparent) 0 75%,
     transparent 0
   );
   background-size: 16px 16px;
@@ -470,6 +561,13 @@ html.dark .tok {
   border-block-end: 1px solid var(--border);
 }
 
+.image-slider-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
 .segmented-text button {
   inline-size: auto;
   padding-inline: 10px;
@@ -477,7 +575,7 @@ html.dark .tok {
 }
 
 .image-slider {
-  inline-size: min(240px, 50%);
+  inline-size: min(200px, 44vw);
   accent-color: var(--diff-select);
 }
 
@@ -486,15 +584,21 @@ html.dark .tok {
   position: relative;
   display: grid;
   max-inline-size: min(100%, 720px);
-  background-color: oklch(0.96 0 none);
+  background-color: var(--surface);
   background-image: conic-gradient(
-    oklch(0.88 0 none) 25%,
+    color-mix(in oklch, var(--fg) 8%, transparent) 25%,
     transparent 0 50%,
-    oklch(0.88 0 none) 0 75%,
+    color-mix(in oklch, var(--fg) 8%, transparent) 0 75%,
     transparent 0
   );
   background-size: 16px 16px;
   border-radius: 4px;
+  user-select: none;
+}
+
+.image-stack[data-mode="swipe"] {
+  cursor: ew-resize;
+  touch-action: none;
 }
 
 .image-stack img {
@@ -612,12 +716,6 @@ html.dark .tok {
   opacity: 0;
 }
 
-.note-add:focus-visible {
-  opacity: 1;
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
 .note-add:active {
   scale: 0.92;
 }
@@ -638,10 +736,8 @@ html.dark .tok {
 
 [data-mark] > .dl,
 [data-mark] > .dl > .gutter,
-[data-mark][data-mark-side="old"] > .pair > .half:first-child,
-[data-mark][data-mark-side="old"] > .pair > .half:first-child > .gutter,
-[data-mark][data-mark-side="new"] > .pair > .half:last-child,
-[data-mark][data-mark-side="new"] > .pair > .half:last-child > .gutter {
+.half[data-mark],
+.half[data-mark] > .gutter {
   background-image: linear-gradient(var(--note-tint), var(--note-tint));
 }
 
@@ -674,16 +770,6 @@ html.dark .tok {
   inline-size: 2px;
   background: var(--note);
   pointer-events: none;
-}
-
-/* Side by side, the box and the bar sit on the half the note is about. */
-[data-layout="split"] [data-mark-side="new"]::after,
-[data-layout="split"] [data-noted="new"]::before {
-  inset-inline-start: 50%;
-}
-
-[data-layout="split"] [data-mark-side="old"]::after {
-  inset-inline-end: 50%;
 }
 
 [data-picking] {
@@ -763,11 +849,15 @@ button.pick-chip:focus-visible {
   animation-name: none;
 }
 
+.note-row {
+  padding: 6px 12px 8px;
+}
+
 .note-card {
   position: sticky;
   inset-inline-start: 0;
   max-inline-size: min(720px, calc(100cqi - 24px));
-  margin: 6px 12px 8px;
+  margin: 0;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-inline-start: 3px solid var(--note);

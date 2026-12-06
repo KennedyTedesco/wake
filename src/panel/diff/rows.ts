@@ -105,7 +105,9 @@ function revealedLines(
 /** The hunks with their headers and expanded context, in display order. */
 function buildEntries(patch: ParsedPatch, newText: string | null, expansion: Expansion): Entry[] {
   const newLines = newText === null ? null : splitLines(newText)
-  const gaps = findGaps(patch.hunks, newLines?.length ?? null)
+  // Multi-section diffs (e.g. typechange or low-similarity rename) hold two separate file diffs,
+  // so line offsets against `newText` do not form contiguous unchanged gaps.
+  const gaps = patch.isMultiSection ? [] : findGaps(patch.hunks, newLines?.length ?? null)
   const gapAt = new Map(gaps.map((gap) => [gap.index, gap]))
   const entries: Entry[] = []
 

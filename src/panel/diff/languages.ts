@@ -143,8 +143,13 @@ export function languageOf(path: string): string | null {
   const name = (path.split('/').pop() ?? path).toLowerCase()
   const byName = BY_NAME[name]
   if (byName) return byName
-  if (name.startsWith('dockerfile')) return 'docker'
+  if (name.endsWith('.dockerfile')) return 'docker'
+  if (/^(?:ts|js)config\..+\.json$/.test(name)) return 'jsonc'
   const dot = name.lastIndexOf('.')
-  if (dot < 0) return null
-  return BY_EXTENSION[name.slice(dot + 1)] ?? null
+  if (dot >= 0) {
+    const byExt = BY_EXTENSION[name.slice(dot + 1)]
+    if (byExt) return byExt
+  }
+  if (name.startsWith('dockerfile.')) return 'docker'
+  return null
 }

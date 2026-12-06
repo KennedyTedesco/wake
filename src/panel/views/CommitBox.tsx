@@ -1,7 +1,7 @@
 import { Sparkles, Square } from 'lucide-react'
 import { type KeyboardEvent, useRef } from 'react'
 import type { RepoSnapshot } from '../../shared/model'
-import { plural } from '../lib/format'
+import { modShortcut, plural } from '../lib/format'
 import {
   commit,
   draftMessage,
@@ -19,17 +19,15 @@ const SUMMARY_HARD_LIMIT = 72
 export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; includedCount: number }) {
   const draft = useStore((state) => state.draft)
   const committing = useStore((state) => state.committing)
+  const undoing = useStore((state) => state.undoing)
   const drafting = useStore((state) => state.drafting)
-  const recentCommit = useStore((state) => state.recentCommit)
   const undoable =
-    recentCommit !== null && repo.lastCommit?.sha === recentCommit && !repo.lastCommit.pushed
-      ? repo.lastCommit
-      : null
+    repo.lastCommit && !repo.lastCommit.pushed && !repo.operation ? repo.lastCommit : null
   const description = useRef<HTMLTextAreaElement>(null)
 
   const branch = repo.head.kind === 'detached' ? 'detached HEAD' : repo.head.name
   const conflicted = repo.files.some((file) => file.kind === 'conflicted')
-  const canAmend = repo.lastCommit !== null
+  const canAmend = repo.lastCommit !== null && !repo.operation
   const summary = draft.summary.trim()
   const disabledReason = committing
     ? 'Committing…'
@@ -57,6 +55,16 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
   }
 
   const length = draft.summary.length
+  const showCount = length > SUMMARY_SOFT_LIMIT
+  const amendingPushed = draft.amend && repo.lastCommit?.pushed
+  const blockNotice = conflicted
+    ? 'Resolve conflicts before committing.'
+    : repo.operation
+      ? `Finish or abort the ${repo.operation} above.`
+      : amendingPushed
+        ? 'Amending a pushed commit will require a force push.'
+        : null
+
   return (
     <form
       className="commit-box"
@@ -68,15 +76,24 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
     >
       {undoable ? (
         <div className="undo-bar">
-          <span className="undo-text">
-            Committed <strong>{undoable.summary}</strong>
+          <span className="undo-text" title={undoable.summary}>
+            Last commit <strong>{undoable.summary}</strong>
           </span>
-          <button type="button" className="button" onClick={() => void undoCommit()}>
-            Undo
+          <button
+            type="button"
+            className="button undo-button"
+            disabled={undoing || committing}
+            onClick={() => void undoCommit()}
+          >
+            {undoing ? <span className="spinner" /> : 'Undo'}
           </button>
         </div>
       ) : null}
-      <div className="summary-field" data-drafting={drafting || undefined}>
+      <div
+        className="summary-field"
+        data-drafting={drafting || undefined}
+        data-counted={showCount || undefined}
+      >
         <input
           className="input"
           placeholder={
@@ -98,7 +115,7 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
             }
           }}
         />
-        {length > SUMMARY_SOFT_LIMIT ? (
+        {showCount ? (
           <span
             className="summary-count"
             data-over={length > SUMMARY_HARD_LIMIT || undefined}
@@ -148,22 +165,28 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
             <input
               type="checkbox"
               checked={draft.amend}
+              disabled={drafting || committing}
               onChange={(event) => void toggleAmend(event.target.checked)}
             />
             <span>Amend</span>
-            {draft.amend && repo.lastCommit?.pushed ? (
+            {amendingPushed ? (
               <span className="tag" data-tone="warning">
                 pushed
               </span>
             ) : null}
           </label>
         ) : null}
-        <span className="muted commit-hint">⌘⏎</span>
+        <span className="muted commit-hint">{modShortcut('⌘⏎', 'Ctrl+Enter')}</span>
       </div>
+      {blockNotice ? (
+        <p className="commit-warning" data-tone={amendingPushed ? 'warning' : 'muted'}>
+          {blockNotice}
+        </p>
+      ) : null}
       <button
         type="submit"
         className="button commit-button"
-        data-variant="primary"
+        data-variant={amendingPushed ? 'danger' : 'primary'}
         disabled={!!disabledReason}
         title={disabledReason ?? undefined}
       >

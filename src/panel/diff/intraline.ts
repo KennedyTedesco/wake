@@ -14,11 +14,23 @@ export function intralineRanges(
   after: string
 ): { before: Range[]; after: Range[] } | null {
   if (before.length > MAX_LENGTH || after.length > MAX_LENGTH || before === after) return null
-  const parts = diffWordsWithSpace(before, after)
+  // Shared leading indentation shouldn't inflate similarity on deeply indented rewrites.
+  let indent = 0
+  while (
+    indent < before.length &&
+    indent < after.length &&
+    before[indent] === after[indent] &&
+    (before[indent] === ' ' || before[indent] === '\t')
+  ) {
+    indent++
+  }
+  const beforeBody = before.slice(indent)
+  const afterBody = after.slice(indent)
+  const parts = diffWordsWithSpace(beforeBody, afterBody)
   const removed: Range[] = []
   const added: Range[] = []
-  let beforeAt = 0
-  let afterAt = 0
+  let beforeAt = indent
+  let afterAt = indent
   let same = 0
   for (const part of parts) {
     const length = part.value.length
@@ -34,7 +46,7 @@ export function intralineRanges(
       afterAt += length
     }
   }
-  if (same / Math.max(before.length, after.length, 1) < MIN_SIMILARITY) return null
+  if (same / Math.max(beforeBody.length, afterBody.length, 1) < MIN_SIMILARITY) return null
   return { before: merge(removed), after: merge(added) }
 }
 

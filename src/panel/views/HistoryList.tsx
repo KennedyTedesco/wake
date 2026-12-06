@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Copy,
   ExternalLink,
+  GitBranch,
   GitBranchPlus,
   GitCommitVertical,
   RotateCcw,
@@ -29,6 +30,36 @@ import {
 } from '../state/store'
 import { Avatar } from '../ui/Avatar'
 import { contextMenu, type MenuItem } from '../ui/Menu'
+
+export type ParsedRef = { kind: 'head' | 'branch' | 'tag' | 'remote'; label: string }
+
+/** Classifies `commit.refs` using the repository's active branch and remote name. */
+export function parseCommitRefs(refs: readonly string[], repo: RepoSnapshot): ParsedRef[] {
+  const headBranch = repo.head.kind === 'branch' ? repo.head.name : null
+  const remotePrefix = `${repo.remote?.name ?? 'origin'}/`
+  const local = new Set<string>()
+  const parsed: ParsedRef[] = []
+  for (const raw of refs) {
+    const ref = raw.trim()
+    if (!ref || ref === 'HEAD' || ref.endsWith('/HEAD')) continue
+    if (ref.startsWith('tag:')) {
+      const name = ref.slice('tag:'.length).trim()
+      if (name) parsed.push({ kind: 'tag', label: name })
+    } else if (headBranch && ref === headBranch) {
+      local.add(ref)
+      parsed.push({ kind: 'head', label: ref })
+    } else if (ref.startsWith(remotePrefix)) {
+      parsed.push({ kind: 'remote', label: ref })
+    } else {
+      local.add(ref)
+      parsed.push({ kind: 'branch', label: ref })
+    }
+  }
+  const order: Record<ParsedRef['kind'], number> = { head: 0, branch: 1, tag: 2, remote: 3 }
+  return parsed
+    .filter((item) => item.kind !== 'remote' || !local.has(item.label.slice(remotePrefix.length)))
+    .sort((a, b) => order[a.kind] - order[b.kind])
+}
 
 export function commitMenu(commit: Commit, repo: RepoSnapshot): MenuItem[] {
   const isHead = repo.lastCommit?.sha === commit.sha
@@ -112,6 +143,8 @@ export function commitMenu(commit: Commit, repo: RepoSnapshot): MenuItem[] {
           placeholder: 'feature/my-change',
           confirmLabel: 'Create branch',
           validate: (value) => refNameError(value, []),
+          preview: (value) =>
+            sanitizeRefName(value) !== value.trim() ? sanitizeRefName(value) : null,
           onSubmit: (value) =>
             run(
               'branch.create',
@@ -132,6 +165,8 @@ export function commitMenu(commit: Commit, repo: RepoSnapshot): MenuItem[] {
           placeholder: 'v1.0.0',
           confirmLabel: 'Create tag',
           validate: (value) => refNameError(value, []),
+          preview: (value) =>
+            sanitizeRefName(value) !== value.trim() ? sanitizeRefName(value) : null,
           onSubmit: (value) =>
             run(
               'tag.create',
@@ -179,6 +214,8 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
 
   // Searching waits for a pause in typing.
   const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => clearTimeout(searchTimer.current ?? undefined), [])
+
   const onSearch = (value: string) => {
     setHistoryQuery(value)
     clearTimeout(searchTimer.current ?? undefined)
@@ -187,12 +224,26 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
 
   const selectedIndex = commits.findIndex((commit) => commit.sha === history.selectedSha)
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Enter') {
+      const commit = commits[selectedIndex]
+      if (commit) {
+        event.preventDefault()
+        void selectCommit(commit.sha, true)
+      }
+      return
+    }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
     event.preventDefault()
-    const next = Math.max(
-      0,
-      Math.min(commits.length - 1, selectedIndex + (event.key === 'ArrowDown' ? 1 : -1))
-    )
+    if (commits.length === 0) return
+    const next =
+      selectedIndex < 0
+        ? event.key === 'ArrowDown'
+          ? 0
+          : commits.length - 1
+        : Math.max(
+            0,
+            Math.min(commits.length - 1, selectedIndex + (event.key === 'ArrowDown' ? 1 : -1))
+          )
     const commit = commits[next]
     if (commit) {
       void selectCommit(commit.sha, false)
@@ -203,10 +254,11 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
   return (
     <div className="history">
       <label className="search list-search">
-        <Search size={14} />
+        <Search size={14} aria-hidden />
         <input
           className="search-input"
-          placeholder="Search commits"
+          aria-label="Search commits"
+          placeholder="Search commits (/)"
           value={history.query}
           spellCheck={false}
           onChange={(event) => onSearch(event.target.value)}
@@ -228,6 +280,11 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
         role="listbox"
         tabIndex={0}
         aria-label="Commits"
+        aria-activedescendant={
+          selectedIndex >= 0 && items.some((item) => item.index === selectedIndex)
+            ? `commit-${commits[selectedIndex]?.sha}`
+            : undefined
+        }
         onKeyDown={onKeyDown}
       >
         {commits.length === 0 && !history.loading ? (
@@ -242,6 +299,8 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
               return (
                 <div
                   key="more"
+                  role="status"
+                  aria-label="Loading more commits"
                   className="commit-row loading"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
@@ -249,9 +308,11 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
                 </div>
               )
             }
+            const refs = parseCommitRefs(commit.refs, repo).filter((ref) => ref.kind !== 'remote')
             return (
               <div
                 key={commit.sha}
+                id={`commit-${commit.sha}`}
                 role="option"
                 tabIndex={-1}
                 aria-selected={commit.sha === history.selectedSha}
@@ -269,17 +330,29 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
                   </span>
                 </div>
                 <div className="commit-side">
-                  {commit.refs
-                    .filter((ref) => ref.startsWith('tag:'))
-                    .slice(0, 2)
-                    .map((ref) => (
-                      <span key={ref} className="tag" title={ref.slice(4)}>
-                        {ref.slice(4)}
-                      </span>
-                    ))}
+                  {refs.slice(0, 2).map((ref) => (
+                    <span
+                      key={`${ref.kind}:${ref.label}`}
+                      className="tag"
+                      data-tone={ref.kind === 'head' ? 'accent' : undefined}
+                      title={ref.label}
+                    >
+                      {ref.kind === 'tag' ? (
+                        <Tag size={10} aria-hidden />
+                      ) : ref.kind === 'head' || ref.kind === 'branch' ? (
+                        <GitBranch size={10} aria-hidden />
+                      ) : null}
+                      <span>{ref.label}</span>
+                    </span>
+                  ))}
                   {commit.unpushed ? (
-                    <span className="unpushed" title="Not pushed yet">
-                      <ArrowUp size={12} />
+                    <span
+                      className="unpushed"
+                      role="img"
+                      title="Not pushed yet"
+                      aria-label="Not pushed yet"
+                    >
+                      <ArrowUp size={12} aria-hidden />
                     </span>
                   ) : null}
                 </div>

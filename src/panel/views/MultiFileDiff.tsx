@@ -13,12 +13,21 @@ import {
   FolderOpen,
   ListTree,
   MessageSquarePlus,
+  Pilcrow,
   Rows3,
   Search,
   WrapText,
   X
 } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { parsePatch } from '../../shared/diff/parse'
 import type { ChangedFile, CommitFile } from '../../shared/model'
 import { DiffContent, noteSourceOf } from '../diff/DiffPane'
@@ -26,7 +35,7 @@ import { type DiffSource, useDiff } from '../diff/useDiff'
 import { copyText } from '../lib/clipboard'
 import { buildTree, filterFiles, type TreeNode, treeOrder } from '../lib/fileTree'
 import { plural } from '../lib/format'
-import { startDraft } from '../state/notes'
+import { clearNoteJump, sourceKey, startDraft, useNotes } from '../state/notes'
 import { toast, updatePrefs, useStore } from '../state/store'
 import { FileStatus } from '../ui/FileStatus'
 import { PathLabel } from '../ui/PathLabel'
@@ -53,9 +62,11 @@ const statsOf = (file: File) =>
 
 export function MultiFileDiff({ files, sourceFor, header }: Props) {
   const prefs = useStore((state) => state.prefs)
+  const jumpTarget = useNotes((state) => state.jumpTarget)
   const [filter, setFilter] = useState('')
   const [active, setActive] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
+  const [forcedPaths, setForcedPaths] = useState<ReadonlySet<string>>(new Set())
   const [closedDirs, setClosedDirs] = useState<ReadonlySet<string>>(new Set())
   const [treeOpen, setTreeOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
@@ -105,15 +116,46 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
     })
   }, [ordered])
   useEffect(spy, [spy])
+  useEffect(() => () => cancelAnimationFrame(frame.current), [])
 
-  const scrollTo = (path: string) => {
-    const element = scroller.current
-    const section = sections.current.get(path)
-    if (!element || !section) return
-    element.scrollTo({ top: section.offsetTop - BAR_HEIGHT })
+  const scrollTo = useCallback((path: string) => {
+    setForcedPaths((current) => {
+      if (current.has(path)) return current
+      const next = new Set(current)
+      next.add(path)
+      return next
+    })
     setActive(path)
     setTreeOpen(false)
-  }
+    const align = () => {
+      const element = scroller.current
+      const section = sections.current.get(path)
+      if (!element || !section) return
+      element.scrollTo({ top: Math.max(0, section.offsetTop - BAR_HEIGHT) })
+    }
+    align()
+    requestAnimationFrame(align)
+  }, [])
+
+  // Deep-link jump from NotesTray into a file inside this commit or stash.
+  useEffect(() => {
+    if (!jumpTarget) return
+    const match = files.find((file) => file.path === jumpTarget.path)
+    if (!match) return
+    if (sourceKey(noteSourceOf(sourceFor(match))) !== sourceKey(jumpTarget.source)) return
+    if (filter && !ordered.some((file) => file.path === match.path)) {
+      setFilter('')
+      return
+    }
+    setCollapsed((current) => {
+      if (!current.has(match.path)) return current
+      const next = new Set(current)
+      next.delete(match.path)
+      return next
+    })
+    scrollTo(match.path)
+    if (jumpTarget.line === undefined) clearNoteJump(jumpTarget.nonce)
+  }, [jumpTarget, files, sourceFor, filter, ordered, scrollTo])
 
   const register = useCallback((path: string, element: HTMLElement | null) => {
     if (element) sections.current.set(path, element)
@@ -140,9 +182,10 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
     >
       <aside className="tree-pane" aria-label="Changed files">
         <label className="search tree-search">
-          <Search size={13} />
+          <Search size={13} aria-hidden />
           <input
             className="search-input"
+            aria-label="Filter files"
             placeholder="Filter files"
             value={filter}
             spellCheck={false}
@@ -159,7 +202,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             </button>
           ) : null}
         </label>
-        <div className="tree" role="tree">
+        <div className="tree" role="tree" aria-label="Changed files">
           {ordered.length === 0 ? <p className="empty-hint">No file matches “{filter}”.</p> : null}
           <TreeRows
             nodes={tree}
@@ -196,10 +239,21 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
               ? `${ordered.length} of ${plural(files.length, 'file')}`
               : plural(files.length, 'file')}
           </span>
-          {totals.additions || totals.deletions ? (
+          {filter && !treeShown ? (
+            <button
+              type="button"
+              className="filter-pill"
+              title="Clear file filter"
+              onClick={() => setFilter('')}
+            >
+              <span>“{filter}”</span>
+              <X size={11} />
+            </button>
+          ) : null}
+          {totals.additions > 0 || totals.deletions > 0 ? (
             <span className="diff-stats">
-              <span className="stat-add">+{totals.additions}</span>
-              <span className="stat-del">−{totals.deletions}</span>
+              {totals.additions > 0 ? <span className="stat-add">+{totals.additions}</span> : null}
+              {totals.deletions > 0 ? <span className="stat-del">−{totals.deletions}</span> : null}
             </span>
           ) : null}
           <span className="files-bar-spacer" />
@@ -207,6 +261,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             type="button"
             className="icon-button"
             title={allCollapsed ? 'Expand all files' : 'Collapse all files'}
+            aria-label={allCollapsed ? 'Expand all files' : 'Collapse all files'}
             onClick={() =>
               setCollapsed(allCollapsed ? new Set() : new Set(ordered.map((file) => file.path)))
             }
@@ -218,6 +273,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
               type="button"
               aria-pressed={prefs.diffLayout === 'unified'}
               title="Unified"
+              aria-label="Unified diff"
               onClick={() => updatePrefs({ diffLayout: 'unified' })}
             >
               <Rows3 size={14} />
@@ -226,6 +282,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
               type="button"
               aria-pressed={prefs.diffLayout === 'split'}
               title="Side by side"
+              aria-label="Side-by-side diff"
               onClick={() => updatePrefs({ diffLayout: 'split' })}
             >
               <Columns2 size={14} />
@@ -236,6 +293,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             className="icon-button"
             aria-pressed={prefs.fullFile}
             title={prefs.fullFile ? 'Show only the changes' : 'Show whole files'}
+            aria-label={prefs.fullFile ? 'Show only the changes' : 'Show whole files'}
             onClick={() => updatePrefs({ fullFile: !prefs.fullFile })}
           >
             <FileText size={14} />
@@ -245,9 +303,22 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             className="icon-button"
             aria-pressed={prefs.wrapLines}
             title={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
+            aria-label={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
             onClick={() => updatePrefs({ wrapLines: !prefs.wrapLines })}
           >
             <WrapText size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-pressed={prefs.ignoreWhitespace}
+            title={prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes'}
+            aria-label={
+              prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes'
+            }
+            onClick={() => updatePrefs({ ignoreWhitespace: !prefs.ignoreWhitespace })}
+          >
+            <Pilcrow size={14} />
           </button>
         </div>
         {ordered.map((file) => (
@@ -256,6 +327,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             file={file}
             source={sourceFor(file)}
             collapsed={collapsed.has(file.path)}
+            forceLoad={forcedPaths.has(file.path)}
             onToggle={toggleFile}
             register={register}
             root={scroller}
@@ -272,9 +344,10 @@ const NARROW_MAX = 680
 
 function useNarrow(element: React.RefObject<HTMLElement | null>): boolean {
   const [narrow, setNarrow] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = element.current
     if (!node) return
+    setNarrow(node.clientWidth < NARROW_MAX)
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setNarrow(entry.contentRect.width < NARROW_MAX)
     })
@@ -304,7 +377,7 @@ function TreeRows({
     if (node.kind === 'dir') {
       const open = !closed.has(node.path)
       return (
-        <div key={`d:${node.path}`} role="group">
+        <div key={`d:${node.path}`}>
           <button
             type="button"
             role="treeitem"
@@ -320,14 +393,16 @@ function TreeRows({
             <span className="folder-count">{treeOrder(node.children).length}</span>
           </button>
           {open ? (
-            <TreeRows
-              nodes={node.children}
-              depth={depth + 1}
-              active={active}
-              closed={closed}
-              onToggleDir={onToggleDir}
-              onSelect={onSelect}
-            />
+            <div role="group">
+              <TreeRows
+                nodes={node.children}
+                depth={depth + 1}
+                active={active}
+                closed={closed}
+                onToggleDir={onToggleDir}
+                onSelect={onSelect}
+              />
+            </div>
           ) : null}
         </div>
       )
@@ -363,6 +438,7 @@ function FileSection({
   file,
   source,
   collapsed,
+  forceLoad,
   onToggle,
   register,
   root
@@ -370,16 +446,24 @@ function FileSection({
   file: File
   source: DiffSource
   collapsed: boolean
+  forceLoad: boolean
   onToggle: (path: string) => void
   register: (path: string, element: HTMLElement | null) => void
   root: React.RefObject<HTMLDivElement | null>
 }) {
   const ref = useRef<HTMLElement>(null)
-  const [near, setNear] = useState(false)
-  const [forced, setForced] = useState(false)
+  const [near, setNear] = useState(forceLoad)
+  const [forced, setForced] = useState(forceLoad)
   const stats = statsOf(file)
   const lines = stats ? stats.additions + stats.deletions : 0
   const large = lines > LARGE_DIFF_LINES
+
+  useEffect(() => {
+    if (forceLoad) {
+      setNear(true)
+      setForced(true)
+    }
+  }, [forceLoad])
 
   useEffect(() => {
     register(file.path, ref.current)
@@ -415,7 +499,7 @@ function FileSection({
         >
           {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
         </button>
-        <PathLabel path={file.path} oldPath={file.oldPath} />
+        <PathLabel path={file.path} oldPath={file.oldPath} kind={file.kind} />
         <button
           type="button"
           className="icon-button copy-path"
@@ -425,10 +509,10 @@ function FileSection({
         >
           <Copy size={12} />
         </button>
-        {stats ? (
+        {stats && (stats.additions > 0 || stats.deletions > 0) ? (
           <span className="diff-stats">
-            <span className="stat-add">+{stats.additions}</span>
-            <span className="stat-del">−{stats.deletions}</span>
+            {stats.additions > 0 ? <span className="stat-add">+{stats.additions}</span> : null}
+            {stats.deletions > 0 ? <span className="stat-del">−{stats.deletions}</span> : null}
           </span>
         ) : null}
         <button
