@@ -34,7 +34,10 @@ export async function openRepo(
         readOnly: true
       }
     )
-    .catch(() => null)
+    .catch((error: unknown) => {
+      if (options.signal?.aborted) throw error
+      return null
+    })
   if (result?.exitCode !== 0) return null
   const [root, gitDir, commonDir] = result.stdout.split('\n')
   if (!root || !gitDir || !commonDir) return null

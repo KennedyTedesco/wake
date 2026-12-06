@@ -1,4 +1,4 @@
-import { chmodSync, existsSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parsePatch } from '../../src/shared/diff/parse'
@@ -209,6 +209,7 @@ describe('commit.create', () => {
     repo.write('.git/hooks/pre-commit', '#!/bin/sh\necho "lint failed" >&2\nexit 1\n')
     chmodSync(join(repo.root, '.git/hooks/pre-commit'), 0o755)
     repo.write('a.txt', 'b\n')
+    repo.git('add', 'a.txt')
     const result = await createCommit(await contextOf(repo), {
       summary: 'Blocked',
       description: '',
@@ -217,6 +218,57 @@ describe('commit.create', () => {
     })
     expect(result).toMatchObject({ ok: false, kind: 'hook', command: 'git commit' })
     expect(result.ok ? '' : result.detail).toContain('lint failed')
+    // Index state before the failed commit is restored.
+    expect(repo.git('diff', '--cached', '--name-only').trim()).toBe('a.txt')
+  })
+
+  it('commits selected lines even when diff.noprefix is enabled in git config', async () => {
+    const repo = make()
+    repo.write('a.txt', 'one\ntwo\nthree\n')
+    repo.commitAll('init')
+    repo.git('config', 'diff.noprefix', 'true')
+    repo.write('a.txt', 'one\nTWO\nthree\nfour\n')
+    const ctx = await contextOf(repo)
+    const diff = await textDiff(ctx, 'a.txt')
+    const result = await createCommit(ctx, {
+      summary: 'Add four',
+      description: '',
+      amend: false,
+      files: [
+        {
+          path: 'a.txt',
+          kind: 'modified',
+          selection: { kind: 'lines', hash: diff.hash, lines: ordinals(diff, ['+four']) }
+        }
+      ]
+    })
+    expect(result.ok).toBe(true)
+    expect(repo.git('show', 'HEAD:a.txt')).toBe('one\ntwo\nthree\nfour\n')
+  })
+
+  it('refuses committing while conflicts remain unresolved without wiping conflict stages', async () => {
+    const repo = make()
+    repo.write('a.txt', 'base\n')
+    repo.commitAll('init')
+    repo.git('checkout', '-qb', 'other')
+    repo.write('a.txt', 'theirs\n')
+    repo.commitAll('theirs')
+    repo.git('checkout', '-q', '-')
+    repo.write('a.txt', 'ours\n')
+    repo.commitAll('ours')
+    try {
+      repo.git('merge', 'other')
+    } catch {}
+
+    const ctx = await contextOf(repo)
+    const result = await createCommit(ctx, {
+      summary: 'bad merge',
+      description: '',
+      amend: false,
+      files: [{ path: 'a.txt', kind: 'conflicted', selection: { kind: 'all' } }]
+    })
+    expect(result).toMatchObject({ ok: false, kind: 'conflicts' })
+    expect((await readStatus(ctx)).files).toEqual([{ path: 'a.txt', kind: 'conflicted' }])
   })
 })
 
@@ -244,6 +296,30 @@ describe('commit.undo', () => {
     expect((await undoCommit(ctx)).ok).toBe(true)
     expect(await lastMessage(ctx)).toEqual({ summary: '', description: '' })
     expect((await readStatus(ctx)).files).toEqual([{ path: 'a.txt', kind: 'added' }])
+  })
+
+  it('refuses undoing a root commit on detached HEAD', async () => {
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    const sha = repo.commitAll('root')
+    repo.git('checkout', '--detach', sha)
+    const result = await undoCommit(await contextOf(repo))
+    expect(result.ok).toBe(false)
+    expect(repo.git('rev-parse', 'HEAD').trim()).toBe(sha)
+  })
+
+  it('refuses undoing a pushed commit on a new local branch without an upstream', async () => {
+    const remote = make({ bare: true })
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    const sha = repo.commitAll('pushed')
+    repo.git('remote', 'add', 'origin', remote.root)
+    repo.git('push', '-qu', 'origin', 'HEAD')
+    repo.git('checkout', '-qb', 'topic')
+
+    const result = await undoCommit(await contextOf(repo))
+    expect(result.ok).toBe(false)
+    expect(repo.git('rev-parse', 'HEAD').trim()).toBe(sha)
   })
 })
 
@@ -298,6 +374,57 @@ describe('changes.discard', () => {
       discardChanges(ctx, { files: [{ path: '../outside.txt', kind: 'untracked' }] })
     ).rejects.toMatchObject({ code: 'invalid_params' })
   })
+
+  it('undoes a case-only rename without deleting the restored file', async () => {
+    const repo = make()
+    repo.write('Foo.txt', 'keep me\n')
+    repo.commitAll('init')
+    repo.git('mv', 'Foo.txt', 'foo.txt')
+    const ctx = await contextOf(repo)
+    const result = await discardChanges(ctx, {
+      files: [{ path: 'foo.txt', oldPath: 'Foo.txt', kind: 'renamed' }]
+    })
+    expect(result.ok).toBe(true)
+    expect(repo.read('Foo.txt')).toBe('keep me\n')
+    expect((await readStatus(ctx)).files).toEqual([])
+  })
+
+  it('undoes an overwrite-rename by restoring both tracked files', async () => {
+    const repo = make()
+    repo.write('a.txt', 'alpha\n')
+    repo.write('b.txt', 'beta\n')
+    repo.commitAll('init')
+    repo.git('mv', '-f', 'a.txt', 'b.txt')
+    const ctx = await contextOf(repo)
+    const result = await discardChanges(ctx, {
+      files: [{ path: 'b.txt', oldPath: 'a.txt', kind: 'renamed' }]
+    })
+    expect(result.ok).toBe(true)
+    expect(repo.read('a.txt')).toBe('alpha\n')
+    expect(repo.read('b.txt')).toBe('beta\n')
+    expect((await readStatus(ctx)).files).toEqual([])
+  })
+
+  it('unlinks a symlink directory even with a trailing slash without deleting its target', async () => {
+    const outside = make()
+    const targetDir = join(outside.root, 'external-dir')
+    mkdirSync(targetDir, { recursive: true })
+    const sentinel = join(targetDir, 'keep.txt')
+    writeFileSync(sentinel, 'do not delete\n')
+
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    repo.commitAll('init')
+    symlinkSync(targetDir, join(repo.root, 'ext'))
+
+    const ctx = await contextOf(repo)
+    const result = await discardChanges(ctx, {
+      files: [{ path: 'ext/', kind: 'untracked' }]
+    })
+    expect(result.ok).toBe(true)
+    expect(existsSync(join(repo.root, 'ext'))).toBe(false)
+    expect(existsSync(sentinel)).toBe(true)
+  })
 })
 
 describe('changes.discardLines', () => {
@@ -331,6 +458,24 @@ describe('changes.discardLines', () => {
     })
     expect(result).toMatchObject({ ok: false, kind: 'stale' })
     expect(repo.read('a.txt')).toBe('one\ntwo\n')
+  })
+
+  it('clears the staged index entry when all lines of a staged file are discarded', async () => {
+    const repo = make()
+    repo.write('a.txt', 'one\n')
+    repo.commitAll('init')
+    repo.write('a.txt', 'two\n')
+    repo.git('add', 'a.txt')
+    const ctx = await contextOf(repo)
+    const diff = await textDiff(ctx, 'a.txt')
+    const result = await discardLines(ctx, {
+      file: { path: 'a.txt', kind: 'modified' },
+      hash: diff.hash,
+      lines: ordinals(diff, ['-one', '+two'])
+    })
+    expect(result.ok).toBe(true)
+    expect(repo.read('a.txt')).toBe('one\n')
+    expect((await readStatus(ctx)).files).toEqual([])
   })
 })
 

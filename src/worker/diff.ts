@@ -2,7 +2,7 @@
 // stand-in when a text diff makes no sense.
 import { createHash } from 'node:crypto'
 import { lstat, readFile, readlink } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { extname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChangedFile, FileDiff } from '../shared/model'
 import type { DiffOptions, RequestInput, WorkingFileRef } from '../shared/protocol'
 import { hostError } from './failure'
@@ -11,7 +11,8 @@ import { readOperation } from './status'
 
 /** Answers stay under the 1 MiB request limit with room for JSON escaping. */
 const MAX_DIFF_BYTES = 700 * 1024
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/** Combined raw bytes across both image sides (~667 KiB base64 JSON, safely under Orca's 1 MiB cap). */
+const MAX_IMAGE_RAW_TOTAL = 500 * 1024
 
 const IMAGE_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -31,6 +32,7 @@ const IMAGE_TYPES: Record<string, string> = {
 const DIFF_ARGS = [
   'diff',
   '--no-ext-diff',
+  '--no-textconv',
   '--no-color',
   '--find-renames',
   '--diff-algorithm=histogram',
@@ -81,6 +83,14 @@ function isBinaryPatch(patch: string): boolean {
   return /^(?:Binary files .* differ|GIT binary patch)$/m.test(patch)
 }
 
+function isMultiSectionPatch(patch: string): boolean {
+  let count = 0
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('diff --git ') && ++count > 1) return true
+  }
+  return false
+}
+
 const asText = (buffer: Buffer | null) =>
   buffer === null || buffer.includes(0) ? null : buffer.toString('utf8')
 
@@ -94,8 +104,13 @@ async function toFileDiff(
     const mime = IMAGE_TYPES[extname(path).toLowerCase()]
     const [oldSize, newSize] = await Promise.all([oldSide.size(), newSide.size()])
     if (!mime) return { kind: 'binary', oldSize, newSize }
+    const bothPresent = oldSize !== null && newSize !== null
+    const perSideCap =
+      bothPresent && oldSize + newSize > MAX_IMAGE_RAW_TOTAL
+        ? Math.floor(MAX_IMAGE_RAW_TOTAL / 2)
+        : MAX_IMAGE_RAW_TOTAL
     const dataUrl = async (side: Side, size: number | null) => {
-      if (size === null || size > MAX_IMAGE_BYTES) return null
+      if (size === null || size > perSideCap) return null
       const buffer = await side.read()
       return buffer ? `data:${mime};base64,${buffer.toString('base64')}` : null
     }
@@ -129,10 +144,16 @@ export async function workingPatch(
   file: WorkingFileRef,
   ignoreWhitespace = false
 ): Promise<{ patch: string; base: string | null }> {
+  const full = insideRoot(ctx, file.path)
+  if (file.oldPath) insideRoot(ctx, file.oldPath)
   const whitespace = ignoreWhitespace ? ['-w'] : []
   if (file.kind === 'untracked') {
+    const stats = await lstat(full).catch(() => null)
+    // Vanished untracked files or untracked nested repositories cannot be diffed against /dev/null.
+    if (!stats || stats.isDirectory()) return { patch: '', base: null }
+    const target = file.path === '-' ? './-' : file.path
     const patch = await ctx.git.read(
-      [...DIFF_ARGS, '--no-index', ...whitespace, '--', '/dev/null', file.path],
+      [...DIFF_ARGS, '--no-index', ...whitespace, '--', '/dev/null', target],
       { readOnly: true, okExitCodes: [1] }
     )
     return { patch, base: null }
@@ -154,7 +175,8 @@ export async function workingDiff(
   input: RequestInput<'diff.working'>
 ): Promise<FileDiff> {
   const { file } = input
-  requirePath(file.path)
+  insideRoot(ctx, file.path)
+  if (file.oldPath) insideRoot(ctx, file.oldPath)
   if (file.kind === 'conflicted') return conflictedDiff(ctx, file.path)
   const { patch, base } = await workingPatch(ctx, file, input.ignoreWhitespace)
   const oldPath = file.oldPath ?? file.path
@@ -208,12 +230,22 @@ async function treeDiff(
   options: DiffOptions
 ): Promise<FileDiff> {
   const paths = file.oldPath ? [file.oldPath, file.path] : [file.path]
+  const copyArg = file.oldPath ? ['--find-copies'] : []
   const patch = await ctx.git.read(
-    [...DIFF_ARGS, ...(options.ignoreWhitespace ? ['-w'] : []), from, to, '--', ...paths],
+    [
+      ...DIFF_ARGS,
+      ...copyArg,
+      ...(options.ignoreWhitespace ? ['-w'] : []),
+      from,
+      to,
+      '--',
+      ...paths
+    ],
     { readOnly: true, literalPaths: true }
   )
-  const isNew = /^new file mode /m.test(patch)
-  const isDeleted = /^deleted file mode /m.test(patch)
+  const multi = isMultiSectionPatch(patch)
+  const isNew = !multi && /^new file mode /m.test(patch)
+  const isDeleted = !multi && /^deleted file mode /m.test(patch)
   const oldSide = isNew ? NO_SIDE : blobSide(ctx, from, file.oldPath ?? file.path)
   const newSide = isDeleted ? NO_SIDE : blobSide(ctx, to, file.path)
   return toFileDiff(file.path, patch, oldSide, newSide)
@@ -248,15 +280,18 @@ export async function stashDiff(
   input: RequestInput<'diff.stash'>
 ): Promise<FileDiff> {
   requirePath(input.path)
+  if (input.oldPath) requirePath(input.oldPath)
   const ref = await stashRef(ctx, input.index)
-  const tracked = await treeDiff(ctx, `${ref}^1`, ref, { path: input.path }, {})
+  const file = input.oldPath ? { path: input.path, oldPath: input.oldPath } : { path: input.path }
+  const options: DiffOptions = { ignoreWhitespace: input.ignoreWhitespace }
+  const tracked = await treeDiff(ctx, `${ref}^1`, ref, file, options)
   if (tracked.kind !== 'text' || tracked.patch !== '') return tracked
   // Untracked files of a stash live in its third parent, a commit with no parent of its own.
   const untracked = await ctx.git.run(['rev-parse', '--verify', '-q', `${ref}^3`], {
     readOnly: true
   })
   if (untracked.exitCode !== 0) return tracked
-  return treeDiff(ctx, EMPTY_TREE, `${ref}^3`, { path: input.path }, {})
+  return treeDiff(ctx, EMPTY_TREE, `${ref}^3`, { path: input.path }, options)
 }
 
 export async function stashRef(ctx: RepoContext, index: number): Promise<string> {
@@ -279,4 +314,16 @@ export function requirePath(path: unknown): asserts path is string {
   if (typeof path !== 'string' || !path || path.includes('\0')) {
     throw hostError('invalid_params', 'Bad path')
   }
+}
+
+/** The absolute path of a repository file, refusing any path that leaves the repository. */
+export function insideRoot(ctx: RepoContext, path: string): string {
+  requirePath(path)
+  // Strip trailing slashes so symlink paths (`ext/`) stay unlinked instead of dereferenced.
+  const full = join(ctx.root, normalize(path)).replace(/[\\/]+$/, '')
+  const rel = relative(ctx.root, full)
+  if (isAbsolute(path) || !rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw hostError('invalid_params', `${path} is outside the repository`)
+  }
+  return full
 }

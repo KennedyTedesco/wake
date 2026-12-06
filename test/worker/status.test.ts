@@ -101,6 +101,17 @@ describe('parseStatus', () => {
       hasAheadBehind: false
     })
   })
+
+  it('deduplicates paths emitted as both deleted in index and untracked', () => {
+    const output = [
+      '# branch.oid abc',
+      '# branch.head main',
+      '1 D. N... 100644 000000 100644 abc 000 a.txt',
+      '? a.txt',
+      ''
+    ].join('\0')
+    expect(parseStatus(output).files).toEqual([{ path: 'a.txt', kind: 'deleted' }])
+  })
 })
 
 describe('remoteInfo', () => {

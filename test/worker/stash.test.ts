@@ -81,17 +81,46 @@ describe('stash', () => {
       code: 'invalid_params'
     })
   })
+  it('refuses dropping a stash whose SHA changed after another stash was pushed', async () => {
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    repo.commitAll('init')
+    repo.write('a.txt', 'first\n')
+    const ctx = await contextOf(repo)
+    await pushStash(ctx, { message: 'first' })
+    const [first] = await listStashes(ctx)
+    repo.write('a.txt', 'second\n')
+    await pushStash(ctx, { message: 'second' })
+
+    const result = await dropStash(ctx, { index: 0, sha: first?.sha })
+    expect(result).toMatchObject({ ok: false, kind: 'stale' })
+    expect(await listStashes(ctx)).toHaveLength(2)
+  })
 })
 
 describe('parseStashList', () => {
   it('reads named and automatic stashes', () => {
     const output = [
-      'stash@{0}\x1fOn main: named\x1f100',
-      'stash@{1}\x1fWIP on (no branch): 1a2b3c4 x\x1f50'
-    ].join('\n')
+      'aaa111\x1fstash@{0}\x1fOn main: named\x1f100',
+      'bbb222\x1fstash@{1}\x1fWIP on (no branch): 1a2b3c4 x\x1f50'
+    ].join('\x1e')
     expect(parseStashList(output)).toEqual([
-      { index: 0, ref: 'stash@{0}', message: 'named', branch: 'main', date: 100_000 },
-      { index: 1, ref: 'stash@{1}', message: '1a2b3c4 x', branch: null, date: 50_000 }
+      {
+        index: 0,
+        ref: 'stash@{0}',
+        sha: 'aaa111',
+        message: 'named',
+        branch: 'main',
+        date: 100_000
+      },
+      {
+        index: 1,
+        ref: 'stash@{1}',
+        sha: 'bbb222',
+        message: '1a2b3c4 x',
+        branch: null,
+        date: 50_000
+      }
     ])
   })
 })

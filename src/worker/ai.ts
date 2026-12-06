@@ -1,7 +1,7 @@
 // Drafts a commit message with a coding agent CLI the person already has and is signed in to.
 // Orca's own "Generate with AI" is not part of the plugin API, so the agent runs here, on the
 // person's own subscription, with nothing but the prompt as input.
-import { type ChildProcess, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -89,6 +89,7 @@ const TIMEOUT_MS = 110_000
 const PATCH_BUDGET = 60_000
 const FILE_PATCH_LIMIT = 12_000
 const MAX_FILES = 60
+const MAX_AGENT_OUTPUT = 2 * 1024 * 1024
 
 // ---------- finding the agent ----------
 
@@ -113,9 +114,13 @@ export async function chosenAgent(choice: AiSettings['agent']): Promise<AiAgent 
 // ---------- the prompt ----------
 
 async function selectedPatch(ctx: RepoContext, file: FileSelection): Promise<string> {
-  const { patch } = await workingPatch(ctx, file)
-  if (file.selection.kind === 'all' || patchHash(patch) !== file.selection.hash) return patch
-  return buildPartialPatch(parsePatch(patch), new Set(file.selection.lines), 'stage') ?? ''
+  try {
+    const { patch } = await workingPatch(ctx, file)
+    if (file.selection.kind === 'all' || patchHash(patch) !== file.selection.hash) return patch
+    return buildPartialPatch(parsePatch(patch), new Set(file.selection.lines), 'stage') ?? ''
+  } catch {
+    return ''
+  }
 }
 
 function clip(text: string, limit: number): string {
@@ -200,10 +205,10 @@ export function parseCommitMessage(
 
 // ---------- running ----------
 
-let running: ChildProcess | null = null
+let activeDraft: AbortController | null = null
 
 export function cancelDraft(): void {
-  running?.kill()
+  activeDraft?.abort()
 }
 
 function runAgent(
@@ -211,40 +216,59 @@ function runAgent(
   args: string[],
   input: string | null,
   cwd: string,
-  path: string
-): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
+  path: string,
+  signal: AbortSignal
+): Promise<{
+  stdout: string
+  stderr: string
+  code: number | null
+  timedOut: boolean
+  cancelled: boolean
+}> {
+  if (signal.aborted) {
+    return Promise.resolve({ stdout: '', stderr: '', code: null, timedOut: false, cancelled: true })
+  }
   const { promise, resolve } = Promise.withResolvers<{
     stdout: string
     stderr: string
     code: number | null
     timedOut: boolean
+    cancelled: boolean
   }>()
   const child = spawn(binary, args, {
     cwd,
     env: { ...process.env, PATH: path, NO_COLOR: '1' },
     stdio: ['pipe', 'pipe', 'pipe']
   })
-  running = child
   let stdout = ''
   let stderr = ''
   let timedOut = false
+  let cancelled = false
+  const kill = () => {
+    child.kill()
+  }
+  const onAbort = () => {
+    cancelled = true
+    kill()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
   const timer = setTimeout(() => {
     timedOut = true
-    child.kill()
+    kill()
   }, TIMEOUT_MS)
-  child.stdout?.on('data', (chunk) => {
-    stdout += chunk
+  child.stdout?.on('data', (chunk: Buffer | string) => {
+    if (stdout.length < MAX_AGENT_OUTPUT) stdout += chunk.toString()
   })
-  child.stderr?.on('data', (chunk) => {
-    stderr += chunk
+  child.stderr?.on('data', (chunk: Buffer | string) => {
+    if (stderr.length < MAX_AGENT_OUTPUT) stderr += chunk.toString()
   })
   child.on('error', (error) => {
     stderr += error.message
   })
   child.on('close', (code) => {
     clearTimeout(timer)
-    if (running === child) running = null
-    resolve({ stdout, stderr, code, timedOut })
+    signal.removeEventListener('abort', onAbort)
+    resolve({ stdout, stderr, code, timedOut, cancelled })
   })
   child.stdin?.on('error', () => {})
   child.stdin?.end(input ?? '')
@@ -254,35 +278,49 @@ function runAgent(
 export async function draftCommitMessage(
   ctx: RepoContext,
   files: FileSelection[],
-  settings: AiSettings
+  settings: AiSettings,
+  requestSignal?: AbortSignal
 ): Promise<OpResult<CommitDraft>> {
+  if (requestSignal?.aborted) return failure('other', 'Stopped.')
   if (files.length === 0) return failure('other', 'Include at least one file to describe.')
-  const path = await loginPath()
-  const picked = await pickAgent(settings.agent, path)
-  if (!picked) {
-    const wanted =
-      settings.agent === 'auto'
-        ? 'Claude Code, Codex, Gemini CLI or OpenCode'
-        : AGENTS[settings.agent].label
-    return failure(
-      'other',
-      `No agent to write the message: install and sign in to ${wanted}, or pick another one in Wake's settings.`
-    )
-  }
+  activeDraft?.abort()
+  const controller = new AbortController()
+  activeDraft = controller
+  const onRequestAbort = () => controller.abort()
+  requestSignal?.addEventListener('abort', onRequestAbort, { once: true })
 
-  const spec = AGENTS[picked.agent]
-  const prompt = await buildPrompt(ctx, files, settings.instructions)
-  const scratch = spec.readsOutputFile ? await mkdtemp(join(tmpdir(), 'wake-ai-')) : null
-  const outputFile = scratch ? join(scratch, 'message.txt') : ''
+  let scratch: string | null = null
   try {
+    const path = await loginPath()
+    if (controller.signal.aborted) return failure('other', 'Stopped.')
+    const picked = await pickAgent(settings.agent, path)
+    if (controller.signal.aborted) return failure('other', 'Stopped.')
+    if (!picked) {
+      const wanted =
+        settings.agent === 'auto'
+          ? 'Claude Code, Codex, Gemini CLI or OpenCode'
+          : AGENTS[settings.agent].label
+      return failure(
+        'other',
+        `No agent to write the message: install and sign in to ${wanted}, or pick another one in Wake's settings.`
+      )
+    }
+
+    const spec = AGENTS[picked.agent]
+    const prompt = await buildPrompt(ctx, files, settings.instructions)
+    if (controller.signal.aborted) return failure('other', 'Stopped.')
+    scratch = spec.readsOutputFile ? await mkdtemp(join(tmpdir(), 'wake-ai-')) : null
+    const outputFile = scratch ? join(scratch, 'message.txt') : ''
     const { args, prompt: via } = spec.invoke(settings.model.trim(), outputFile)
     const result = await runAgent(
       picked.binary,
       via === 'argument' ? [...args, prompt] : args,
       via === 'stdin' ? prompt : null,
       ctx.root,
-      path
+      path,
+      controller.signal
     )
+    if (result.cancelled) return failure('other', 'Stopped.')
     if (result.timedOut)
       return failure('other', `${spec.label} took too long to answer.`, result.stderr.trim())
     if (result.code !== 0) {
@@ -301,6 +339,8 @@ export async function draftCommitMessage(
       return failure('other', `${spec.label} answered with an empty message.`, answer.trim())
     return ok({ ...message, agent: spec.label })
   } finally {
+    requestSignal?.removeEventListener('abort', onRequestAbort)
+    if (activeDraft === controller) activeDraft = null
     if (scratch) await rm(scratch, { recursive: true, force: true })
   }
 }

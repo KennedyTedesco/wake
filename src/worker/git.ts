@@ -34,7 +34,11 @@ const CONFIG_ARGS = [
   '-c',
   'core.pager=cat',
   '-c',
-  'log.showSignature=false'
+  'log.showSignature=false',
+  '-c',
+  'diff.noprefix=false',
+  '-c',
+  'diff.mnemonicPrefix=false'
 ]
 
 export class GitError extends Error {
@@ -53,11 +57,26 @@ export class GitError extends Error {
   }
 }
 
-/** The first meaningful line of git's error output, without its `error:`/`fatal:` prefix. */
+/** The first meaningful line of git's error output, preferring `fatal:`/`error:` over warnings. */
 export function cleanGitMessage(stderr: string): string {
-  for (const raw of stderr.split(/\r?\n|\r/)) {
+  const lines = stderr.split(/\r?\n|\r/)
+  let fallback = ''
+  for (const raw of lines) {
+    if (/^\s*hint:/i.test(raw)) continue
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (/^(?:fatal|error):/i.test(trimmed)) {
+      return trimmed.replace(/^(?:fatal|error):\s*/i, '').trim()
+    }
+    if (!fallback && !/^(?:warning|remote):/i.test(trimmed)) {
+      fallback = trimmed
+    }
+  }
+  if (fallback) return fallback
+  for (const raw of lines) {
+    if (/^\s*hint:/i.test(raw)) continue
     const line = raw.replace(/^(?:error|fatal|warning|hint|remote):\s*/i, '').trim()
-    if (line && !/^\s*hint:/i.test(raw)) return line
+    if (line) return line
   }
   return ''
 }
@@ -122,10 +141,13 @@ function execGit(
     if (signal?.aborted) return reject(new GitAbortError())
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      LC_ALL: 'C',
+      LC_MESSAGES: 'C',
+      LANGUAGE: 'C',
       GIT_TERMINAL_PROMPT: '0',
       ...options.env
     }
+    // Pin messages to English without forcing ASCII LC_CTYPE on hooks or log search.
+    delete env.LC_ALL
     if (options.readOnly) env.GIT_OPTIONAL_LOCKS = '0'
     if (options.literalPaths) env.GIT_LITERAL_PATHSPECS = '1'
 

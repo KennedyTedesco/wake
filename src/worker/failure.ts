@@ -29,9 +29,14 @@ export type ClassifyOptions = {
   hookRan?: boolean
 }
 
+/** Git errors that happen before or instead of hooks, so they should not be blamed on a hook. */
+const NON_HOOK_COMMIT_ERRORS =
+  /Author identity unknown|Please tell me who you are|gpg failed to sign|failed to sign the data|unable to create '.*index\.lock'|Another git process seems to be running|nothing to commit|nothing added to commit|Aborting commit due to empty commit message|cannot do a partial commit during a merge/i
+
 export function classifyFailure(output: string, options: ClassifyOptions = {}): FailureKind {
   for (const [kind, pattern] of PATTERNS) if (pattern.test(output)) return kind
-  return options.hookRan ? 'hook' : 'other'
+  if (options.hookRan && !NON_HOOK_COMMIT_ERRORS.test(output)) return 'hook'
+  return 'other'
 }
 
 export function failure(

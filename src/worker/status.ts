@@ -39,6 +39,7 @@ export function parseStatus(output: string, untrackedLimit = UNTRACKED_LIMIT): S
     hasAheadBehind: false
   }
   const files: ChangedFile[] = []
+  const seen = new Set<string>()
   let untracked = 0
   let truncated = false
   const fields = output.split('\0')
@@ -53,24 +54,34 @@ export function parseStatus(output: string, untrackedLimit = UNTRACKED_LIMIT): S
     if (type === '1') {
       // 1 XY sub mH mI mW hH hI path
       const parts = splitFields(entry, 9)
-      files.push({ path: parts[8] ?? '', kind: trackedKind(parts[1] ?? '..') })
+      const path = parts[8] ?? ''
+      seen.add(path)
+      files.push({ path, kind: trackedKind(parts[1] ?? '..') })
     } else if (type === '2') {
       // 2 XY sub mH mI mW hH hI Xscore path, then the original path in the next field
       const parts = splitFields(entry, 10)
       const xy = parts[1] ?? '..'
       const oldPath = fields[++i] ?? ''
-      files.push({ path: parts[9] ?? '', oldPath, kind: trackedKind(xy, true) })
+      const path = parts[9] ?? ''
+      seen.add(path)
+      files.push({ path, oldPath, kind: trackedKind(xy, true) })
     } else if (type === 'u') {
       // u XY sub m1 m2 m3 mW h1 h2 h3 path
       const parts = splitFields(entry, 11)
-      files.push({ path: parts[10] ?? '', kind: 'conflicted' })
+      const path = parts[10] ?? ''
+      seen.add(path)
+      files.push({ path, kind: 'conflicted' })
     } else if (type === '?') {
+      const path = entry.slice(2)
+      // `git rm --cached` emits both `1 D.` and `?` for the same path; keep the tracked entry.
+      if (seen.has(path)) continue
       if (untracked >= untrackedLimit) {
         truncated = true
         continue
       }
       untracked++
-      files.push({ path: entry.slice(2), kind: 'untracked' })
+      seen.add(path)
+      files.push({ path, kind: 'untracked' })
     }
   }
   return { branch, files, truncated }
@@ -109,8 +120,8 @@ function trackedKind(xy: string, renamed = false): FileChangeKind {
   const [x = '.', y = '.'] = xy
   if (renamed && (x === 'C' || y === 'C')) return 'copied'
   if (renamed) return 'renamed'
-  if (x === 'A') return 'added'
   if (x === 'D' || y === 'D') return 'deleted'
+  if (x === 'A') return 'added'
   if (x === 'T' || y === 'T') return 'typechange'
   return 'modified'
 }
@@ -157,7 +168,7 @@ export async function readRemoteConfig(ctx: RepoContext): Promise<RemoteConfig> 
     const key = record.slice(0, newline)
     const value = record.slice(newline + 1)
     const remote = /^remote\.(.+)\.url$/.exec(key)
-    if (remote?.[1] && !config.remotes.has(remote[1])) config.remotes.set(remote[1], value)
+    if (remote?.[1]) config.remotes.set(remote[1], value)
     const branch = /^branch\.(.+)\.(remote|merge)$/.exec(key)
     if (branch?.[1]) {
       const map = branch[2] === 'remote' ? config.branchRemotes : config.branchMerges
@@ -237,11 +248,15 @@ async function countStashes(ctx: RepoContext): Promise<number> {
 }
 
 function lastFetchedAt(ctx: RepoContext): number | null {
-  try {
-    return statSync(join(ctx.commonDir, 'FETCH_HEAD')).mtimeMs
-  } catch {
-    return null
+  // Linked worktrees write FETCH_HEAD into `gitDir`; fall back to `commonDir` if absent.
+  let latest: number | null = null
+  for (const dir of new Set([ctx.gitDir, ctx.commonDir])) {
+    try {
+      const mtime = statSync(join(dir, 'FETCH_HEAD')).mtimeMs
+      if (latest === null || mtime > latest) latest = mtime
+    } catch {}
   }
+  return latest
 }
 
 export async function isAncestor(ctx: RepoContext, commit: string, of: string): Promise<boolean> {
@@ -249,13 +264,30 @@ export async function isAncestor(ctx: RepoContext, commit: string, of: string): 
   return result.exitCode === 0
 }
 
+/** Whether HEAD is reachable from its upstream, or from any remote ref when no upstream exists. */
+export async function isHeadPushed(ctx: RepoContext, head?: Head): Promise<boolean> {
+  if (head) {
+    if (head.kind === 'unborn') return false
+    if (head.kind === 'branch' && head.upstream && !head.upstream.gone) {
+      return head.upstream.ahead === 0
+    }
+  } else {
+    const upstream = await ctx.git.run(['rev-parse', '--verify', '-q', '@{upstream}'], {
+      readOnly: true
+    })
+    if (upstream.exitCode === 0) return isAncestor(ctx, 'HEAD', '@{upstream}')
+  }
+  const unpushed = await ctx.git.run(['rev-list', '--max-count=1', 'HEAD', '--not', '--remotes'], {
+    readOnly: true
+  })
+  return unpushed.exitCode === 0 && unpushed.stdout.trim() === ''
+}
+
 async function lastCommit(ctx: RepoContext, head: Head): Promise<RepoSnapshot['lastCommit']> {
   if (head.kind === 'unborn') return null
   const [subject, pushed] = await Promise.all([
     ctx.git.read(['log', '-1', '--format=%H%x1f%s', 'HEAD'], { readOnly: true }),
-    head.kind === 'branch' && head.upstream && !head.upstream.gone
-      ? isAncestor(ctx, 'HEAD', '@{upstream}')
-      : Promise.resolve(false)
+    isHeadPushed(ctx, head)
   ])
   const [sha = '', summary = ''] = subject.trim().split('\x1f')
   return { sha, summary, pushed }

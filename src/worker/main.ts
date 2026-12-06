@@ -24,14 +24,13 @@ import {
   discardChanges,
   discardLines,
   ignorePattern,
-  insideRoot,
   lastMessage,
   resetToCommit,
   revertCommit,
   undoCommit
 } from './commit'
 import { abortOperation, continueOperation, resolveConflict } from './conflicts'
-import { commitDiff, stashDiff, workingDiff } from './diff'
+import { commitDiff, insideRoot, stashDiff, workingDiff } from './diff'
 import { failure, hostError, ok } from './failure'
 import { createFocusTracker, type FocusedWorkspace } from './focus'
 import { readDetails, readLog } from './history'
@@ -79,11 +78,13 @@ function start(orca: OrcaWorkerApi): () => void {
   const disposables: Disposable[] = []
   let watched: { root: string; watcher: RepoWatcher } | null = null
   let watchSequence = 0
+  let statusBarSequence = 0
   let statusBarTimer: NodeJS.Timeout | undefined
   let autoFetchTimer: NodeJS.Timeout | undefined
   let stopped = false
 
   const changed = (reason: PanelEvents['repo.changed']['reason']) => {
+    if (stopped) return
     orca.panels.post('repo.changed', { reason })
     clearTimeout(statusBarTimer)
     statusBarTimer = setTimeout(() => void refreshStatusBar(), STATUS_BAR_DELAY_MS)
@@ -148,8 +149,18 @@ function start(orca: OrcaWorkerApi): () => void {
       if (handler.length > 1 && (typeof input !== 'object' || input === null)) {
         throw hostError('invalid_params', `${name} needs an input object`)
       }
+      const expectedRoot =
+        typeof input === 'object' && input !== null && '_repoRoot' in input
+          ? (input as { _repoRoot?: unknown })._repoRoot
+          : undefined
       // A change runs to the end even when the panel stops waiting: half a commit is worse.
       const { ctx } = await requireRepo(mutates ? undefined : signal)
+      if (typeof expectedRoot === 'string' && expectedRoot !== ctx.root) {
+        throw hostError(
+          'conflict',
+          'The focused repository changed. Review the current repo and try again.'
+        )
+      }
       return mutates ? mutate(ctx, () => handler(ctx, input)) : handler(ctx, input)
     })
     disposables.push(disposable)
@@ -175,10 +186,14 @@ function start(orca: OrcaWorkerApi): () => void {
   wire('commit.checkout', checkoutCommit, true)
   wire('commit.cherryPick', cherryPick, true)
   wire('commit.lastMessage', lastMessage)
-  wire('ai.commitMessage', async (ctx, { files }) =>
-    draftCommitMessage(ctx, files, await readAiSettings())
-  )
   disposables.push(
+    orca.panels.handle('ai.commitMessage', async (input, { signal }) => {
+      if (typeof input !== 'object' || input === null) {
+        throw hostError('invalid_params', 'ai.commitMessage needs an input object')
+      }
+      const { ctx } = await requireRepo(signal)
+      return draftCommitMessage(ctx, input.files, await readAiSettings(), signal)
+    }),
     orca.panels.handle('ai.cancel', () => {
       cancelDraft()
       return null
@@ -225,8 +240,12 @@ function start(orca: OrcaWorkerApi): () => void {
       if (path.startsWith(`..${sep}`) || isAbsolute(path)) {
         return failure('other', `${input.path} is outside the workspace folder.`)
       }
-      await orca.host.call('editor.open', { workspaceId: workspace.id, path })
-      return ok()
+      try {
+        await orca.host.call('editor.open', { workspaceId: workspace.id, path })
+        return ok()
+      } catch (error) {
+        return failure('other', error instanceof Error ? error.message : 'Could not open the file.')
+      }
     }),
     orca.panels.handle('workspace.runInTerminal', async (input) => {
       const command = typeof input?.command === 'string' ? input.command.trim() : ''
@@ -236,8 +255,19 @@ function start(orca: OrcaWorkerApi): () => void {
       const { workspace } = await requireRepo()
       if (!orca.host.has('terminal.create'))
         return failure('other', 'This Orca cannot open terminals.')
-      await orca.host.call('terminal.create', { workspaceId: workspace.id, title: 'git', command })
-      return ok()
+      try {
+        await orca.host.call('terminal.create', {
+          workspaceId: workspace.id,
+          title: 'git',
+          command
+        })
+        return ok()
+      } catch (error) {
+        return failure(
+          'other',
+          error instanceof Error ? error.message : 'Could not open a terminal.'
+        )
+      }
     }),
     orca.panels.handle('view.openTab', () => openTab()),
     orca.panels.handle('view.backToTerminal', () => backToTerminal()),
@@ -256,7 +286,7 @@ function start(orca: OrcaWorkerApi): () => void {
           'other',
           'No coding agent was found. Install Claude Code, Codex, Gemini CLI or OpenCode, or pick one in Wake’s settings.'
         )
-      return launchWithNotes(orca, { workspaceId: workspace.id, agent, text: input.text })
+      return launchWithNotes(orca, { workspaceId: workspace.id, agent, text: input?.text ?? '' })
     })
   )
 
@@ -271,8 +301,12 @@ function start(orca: OrcaWorkerApi): () => void {
     const ctx = await openRepo(workspace.path)
     const prepared = await prepareTabFile(workspace.path, ctx)
     if (!prepared.ok) return prepared
-    await orca.host.call('editor.open', { workspaceId: workspace.id, path: prepared.value })
-    return ok()
+    try {
+      await orca.host.call('editor.open', { workspaceId: workspace.id, path: prepared.value })
+      return ok()
+    } catch (error) {
+      return failure('other', error instanceof Error ? error.message : 'Could not open the tab.')
+    }
   }
 
   async function backToTerminal(): Promise<OpResult> {
@@ -283,14 +317,21 @@ function start(orca: OrcaWorkerApi): () => void {
     if (!terminal) return failure('other', 'This workspace has no terminal open.')
     if (!orca.host.has('terminal.focus'))
       return failure('other', 'This Orca cannot focus terminals.')
-    await orca.host.call('terminal.focus', { terminalId: terminal.id })
-    return ok()
+    try {
+      const focused = await orca.host.call('terminal.focus', { terminalId: terminal.id })
+      return focused.focused ? ok() : failure('other', 'The workspace terminal is no longer open.')
+    } catch (error) {
+      return failure(
+        'other',
+        error instanceof Error ? error.message : 'Could not focus the terminal.'
+      )
+    }
   }
 
   async function repointWatcher() {
     const sequence = ++watchSequence
     const located = await locate().catch(() => null)
-    if (sequence !== watchSequence) return
+    if (stopped || sequence !== watchSequence) return
     const ctx = located?.kind === 'repo' ? located.ctx : null
     if ((watched?.root ?? null) === (ctx?.root ?? null)) return
     watched?.watcher.close()
@@ -300,10 +341,12 @@ function start(orca: OrcaWorkerApi): () => void {
   }
 
   async function refreshStatusBar() {
-    if (!orca.host.has('statusBar.update')) return
+    if (stopped || !orca.host.has('statusBar.update')) return
+    const sequence = ++statusBarSequence
     const state = await locate()
       .then(readState)
       .catch((): RepoState => ({ kind: 'no-workspace' }))
+    if (stopped || sequence !== statusBarSequence) return
     await orca.host
       .call('statusBar.update', { id: 'branch', icon: 'branch', ...statusBarView(state) })
       .catch((error: unknown) => orca.log(`Wake: status bar update failed: ${String(error)}`))
@@ -342,9 +385,8 @@ function start(orca: OrcaWorkerApi): () => void {
   }
 
   void scheduleAutoFetch()
-  // Not disposed: its typing names the global `Disposable`, not Orca's, and `stopped` silences it.
-  orca.settings.onDidChange(({ key }) => {
-    if (key === 'autoFetchMinutes') void scheduleAutoFetch()
+  const settingsSub = orca.settings.onDidChange(({ key }) => {
+    if (!stopped && key === 'autoFetchMinutes') void scheduleAutoFetch()
   })
 
   disposables.push(
@@ -360,7 +402,11 @@ function start(orca: OrcaWorkerApi): () => void {
     }),
     orca.commands.register('openTab', async () => {
       const result = await openTab()
-      if (!result.ok) orca.log(`Wake: opening the tab failed: ${result.message}`)
+      if (!result.ok) {
+        orca.log(`Wake: opening the tab failed: ${result.message}`)
+        return result.message
+      }
+      return undefined
     })
   )
   for (const op of ['fetch', 'pull', 'push'] as const) {
@@ -375,11 +421,17 @@ function start(orca: OrcaWorkerApi): () => void {
 
   return () => {
     stopped = true
+    watchSequence++
+    statusBarSequence++
+    cancelDraft()
     clearTimeout(statusBarTimer)
     clearInterval(autoFetchTimer)
     watched?.watcher.close()
     watched = null
     focus.dispose()
+    if (settingsSub && typeof (settingsSub as { dispose?: unknown }).dispose === 'function') {
+      ;(settingsSub as { dispose(): void }).dispose()
+    }
     for (const disposable of disposables.splice(0)) disposable.dispose()
   }
 }

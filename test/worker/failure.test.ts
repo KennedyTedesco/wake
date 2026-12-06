@@ -28,9 +28,15 @@ describe('classifyFailure', () => {
     expect(classifyFailure(stderr)).toBe(kind)
   })
 
-  it('blames a hook only when one ran', () => {
+  it('blames a hook only when one ran and ignores non-hook git errors', () => {
     expect(classifyFailure('lint failed', { hookRan: true })).toBe('hook')
     expect(classifyFailure('lint failed')).toBe('other')
+    expect(
+      classifyFailure('Author identity unknown\nfatal: unable to auto-detect email', {
+        hookRan: true
+      })
+    ).toBe('other')
+    expect(classifyFailure('error: gpg failed to sign the data', { hookRan: true })).toBe('other')
   })
 })
 
@@ -50,7 +56,10 @@ describe('gitFailure', () => {
     })
   })
 
-  it('skips hint lines', () => {
+  it('skips hint and warning lines in favor of fatal/error lines', () => {
     expect(cleanGitMessage('hint: try this\nfatal: the real problem\n')).toBe('the real problem')
+    expect(cleanGitMessage('warning: CRLF will be replaced\nfatal: bad object\n')).toBe(
+      'bad object'
+    )
   })
 })

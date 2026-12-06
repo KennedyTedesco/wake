@@ -3,7 +3,7 @@ import type { OpResult, SyncOperation } from '../shared/model'
 import type { RequestInput } from '../shared/protocol'
 import { runOp } from './commit'
 import { failure } from './failure'
-import { NETWORK_TIMEOUT_MS } from './git'
+import { commandLine, NETWORK_TIMEOUT_MS } from './git'
 import type { RepoContext, SyncProgress } from './repo'
 import { pickRemote, readRemoteConfig } from './status'
 
@@ -82,8 +82,9 @@ async function readTracking(ctx: RepoContext): Promise<Tracking> {
   ])
   const branch = head.exitCode === 0 ? head.stdout.trim() : null
   const remote = branch ? (config.branchRemotes.get(branch) ?? null) : null
+  const validRemote = remote && config.remotes.has(remote) ? remote : null
   const merge = branch ? (config.branchMerges.get(branch) ?? null) : null
-  return { branch, remote, merge, anyRemote: pickRemote(config, branch) }
+  return { branch, remote: validRemote, merge, anyRemote: pickRemote(config, branch) }
 }
 
 async function hasConfig(ctx: RepoContext, key: string): Promise<boolean> {
@@ -145,7 +146,7 @@ export async function publish(ctx: RepoContext): Promise<OpResult> {
     ctx,
     'push',
     args,
-    `git push --set-upstream ${tracking.anyRemote} ${tracking.branch}`
+    commandLine(['push', '--set-upstream', tracking.anyRemote, tracking.branch])
   )
 }
 

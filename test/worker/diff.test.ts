@@ -90,6 +90,25 @@ describe('diff.working', () => {
     })
     expect(diff.kind).toBe('too-large')
   })
+
+  it('handles missing untracked files gracefully without throwing', async () => {
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    repo.commitAll('init')
+    const diff = await workingDiff(await contextOf(repo), {
+      file: { path: 'vanished.txt', kind: 'untracked' }
+    })
+    expect(diff).toMatchObject({ kind: 'text', patch: '', oldText: null, newText: null })
+  })
+
+  it('refuses paths outside the repository', async () => {
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    repo.commitAll('init')
+    await expect(
+      workingDiff(await contextOf(repo), { file: { path: '../outside.txt', kind: 'untracked' } })
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+  })
 })
 
 describe('diff.commit', () => {

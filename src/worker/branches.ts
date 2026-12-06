@@ -202,7 +202,9 @@ export async function deleteBranch(
   const deleted = await runOp(ctx, ['branch', input.force ? '-D' : '-d', input.name])
   if (!deleted.ok || !input.deleteRemote || !remote || remote === '.' || !merge) return deleted
   const remoteBranch = merge.replace(/^refs\/heads\//, '')
-  return runOp(ctx, ['push', remote, '--delete', remoteBranch], { timeoutMs: NETWORK_TIMEOUT_MS })
+  return runOp(ctx, ['push', remote, '--delete', '--', `refs/heads/${remoteBranch}`], {
+    timeoutMs: NETWORK_TIMEOUT_MS
+  })
 }
 
 export async function mergeBranch(

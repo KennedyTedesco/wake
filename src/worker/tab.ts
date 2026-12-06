@@ -46,7 +46,8 @@ export async function prepareTabFile(
   const file = join(base, TAB_FILE)
   if (ctx) {
     const tracked = await ctx.git.run(['ls-files', '--error-unmatch', '--', file], {
-      readOnly: true
+      readOnly: true,
+      literalPaths: true
     })
     if (tracked.exitCode === 0) {
       return failure(

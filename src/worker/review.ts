@@ -30,8 +30,9 @@ export async function listTargets(
   workspaceId: string
 ): Promise<AgentTarget[]> {
   if (!orca.host.has('agents.list')) return []
+  const supportsFilter = orca.api.major > 1 || orca.api.minor >= 10
   const { agents } = await orca.host
-    .call('agents.list', { workspaceId })
+    .call('agents.list', supportsFilter ? { workspaceId } : {})
     .catch(() => ({ agents: [] }))
   return agents
     .flatMap((agent) =>
@@ -53,26 +54,44 @@ export async function sendToAgent(
   orca: OrcaWorkerApi,
   input: { terminalId: string; text: string; submit: boolean }
 ): Promise<OpResult> {
-  if (!input.text.trim()) return failure('other', 'There are no notes to send.')
+  if (!input || typeof input.terminalId !== 'string' || !input.terminalId) {
+    return failure('other', 'Pick a running agent first.')
+  }
+  if (typeof input.text !== 'string' || !input.text.trim()) {
+    return failure('other', 'There are no notes to send.')
+  }
   if (!orca.host.has('terminal.sendText'))
     return failure('other', 'This Orca cannot type into terminals.')
-  const pasted = await orca.host.call('terminal.sendText', {
-    terminalId: input.terminalId,
-    text: pasteFrame(input.text),
-    enter: false
-  })
-  if (!pasted.accepted)
-    return failure('other', 'The terminal did not take the notes. Is the agent still running?')
-  if (input.submit) {
-    await sleep(submitDelayMs(input.text))
-    // Orca refuses an empty `text`, even with `enter`, so the Enter key goes as its own byte.
-    await orca.host.call('terminal.sendText', {
+  try {
+    const pasted = await orca.host.call('terminal.sendText', {
       terminalId: input.terminalId,
-      text: '\r',
+      text: pasteFrame(input.text),
       enter: false
     })
+    if (!pasted.accepted)
+      return failure('other', 'The terminal did not take the notes. Is the agent still running?')
+    if (input.submit) {
+      await sleep(submitDelayMs(input.text))
+      // Orca refuses an empty `text`, even with `enter`, so the Enter key goes as its own byte.
+      const submitted = await orca.host.call('terminal.sendText', {
+        terminalId: input.terminalId,
+        text: '\r',
+        enter: false
+      })
+      if (!submitted.accepted) {
+        return failure(
+          'other',
+          'The notes were pasted, but Enter was not accepted by the terminal.'
+        )
+      }
+    }
+    return ok()
+  } catch (error) {
+    return failure(
+      'other',
+      error instanceof Error ? error.message : 'Could not send notes to the terminal.'
+    )
   }
-  return ok()
 }
 
 /** Starts a new agent in the workspace with the notes as its first prompt. */
@@ -80,12 +99,19 @@ export async function launchWithNotes(
   orca: OrcaWorkerApi,
   input: { workspaceId: string; agent: string; text: string }
 ): Promise<OpResult> {
+  if (typeof input.text !== 'string' || !input.text.trim()) {
+    return failure('other', 'There are no notes to send.')
+  }
   if (!orca.host.has('agent.launch'))
     return failure('other', 'This Orca cannot start agents for plugins.')
-  await orca.host.call('agent.launch', {
-    workspaceId: input.workspaceId,
-    agent: input.agent,
-    prompt: input.text
-  })
-  return ok()
+  try {
+    await orca.host.call('agent.launch', {
+      workspaceId: input.workspaceId,
+      agent: input.agent,
+      prompt: input.text
+    })
+    return ok()
+  } catch (error) {
+    return failure('other', error instanceof Error ? error.message : 'Could not start the agent.')
+  }
 }

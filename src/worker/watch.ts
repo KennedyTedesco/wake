@@ -11,7 +11,10 @@ const MAX_WAIT_MS = 2_000
 const POLL_MS = 3_000
 
 /** Changes inside a git directory that say nothing new about the repository. */
-const GIT_NOISE = /^(?:objects|logs)(?:[\\/]|$)|\.lock$/
+const GIT_NOISE = /^(?:objects|logs|worktrees)(?:[\\/]|$)|\.lock$/
+/** Heavy build and dependency directories that churn constantly during installs or tests. */
+const WORKTREE_NOISE =
+  /(?:^|[\\/])(?:node_modules|\.next|\.nuxt|\.turbo|\.cache|\.venv|__pycache__|target|\.parcel-cache)(?:[\\/]|$)/
 
 export type RepoWatcher = { close(): void }
 
@@ -27,7 +30,12 @@ export function isRelevant(name: string, inGitDir: boolean): boolean {
     : /^\.git(?:[\\/]|$)/.test(name)
       ? name.slice('.git/'.length)
       : null
-  return gitPath === null || !GIT_NOISE.test(gitPath)
+  if (gitPath !== null) {
+    // Watch stash reflog updates even though other git logs are noise.
+    if (/^logs[\\/]refs[\\/]stash$/.test(gitPath)) return true
+    return !GIT_NOISE.test(gitPath)
+  }
+  return !WORKTREE_NOISE.test(name)
 }
 
 export function watchRepo(
@@ -57,8 +65,10 @@ export function watchRepo(
     for (const watcher of watchers.splice(0)) watcher.close()
   }
 
+  let polling = false
   const startPolling = (error: Error) => {
-    if (poller || closed) return
+    if (polling || closed) return
+    polling = true
     log(`Wake: watching ${ctx.root} failed (${error.message}); polling instead`)
     closeWatchers()
     let last: string | null = null
@@ -68,13 +78,16 @@ export function watchRepo(
           readOnly: true
         })
         .catch(() => null)
-      if (!result || closed) return
-      const hash = createHash('sha1').update(result.stdout).digest('hex')
-      if (last !== null && hash !== last) onChange()
-      last = hash
+      if (closed) return
+      if (result) {
+        const hash = createHash('sha1').update(result.stdout).digest('hex')
+        if (last !== null && hash !== last) onChange()
+        last = hash
+      }
+      // Schedule next poll only after the current one finishes so slow repos never pile up.
+      poller = setTimeout(() => void poll(), POLL_MS)
     }
     void poll()
-    poller = setInterval(() => void poll(), POLL_MS)
   }
 
   const folders = [{ path: ctx.root, gitDir: false }]
@@ -98,7 +111,7 @@ export function watchRepo(
     close() {
       closed = true
       clearTimeout(timer)
-      clearInterval(poller)
+      clearTimeout(poller)
       closeWatchers()
     }
   }

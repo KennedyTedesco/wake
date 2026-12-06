@@ -32,6 +32,10 @@ function fakeOrca(repo: string, post: (event: string, payload: unknown) => void)
       console.log('[preview] terminal.create', params)
       return { terminalId: 'preview-terminal' }
     },
+    'terminal.focus': (params) => {
+      console.log('[preview] terminal.focus', params)
+      return { focused: true }
+    },
     'statusBar.update': (params) => {
       console.log('[preview] status bar', params)
       return { ok: true }
@@ -134,6 +138,7 @@ export function browserHost(): Plugin {
         resolve(import.meta.dirname, '../src/worker/main.ts')
       )
       await worker.default(orca)
+      server.httpServer?.once('close', () => worker.deactivate?.())
       server.config.logger.info(`  Wake preview on ${repo}`)
 
       server.middlewares.use(`${API}/events`, (_request, response) => {
@@ -146,11 +151,22 @@ export function browserHost(): Plugin {
 
       server.middlewares.use(`${API}/request`, (request, response) => {
         let body = ''
+        const controller = new AbortController()
+        // Listen on `response`, not `request`: Node emits `request` close as soon as the body ends.
+        response.on('close', () => {
+          if (!response.writableEnded) controller.abort()
+        })
         request.on('data', (chunk) => {
           body += chunk
         })
         request.on('end', async () => {
-          const { name, input } = JSON.parse(body || '{}')
+          let parsed: { name?: string; input?: unknown }
+          try {
+            parsed = JSON.parse(body || '{}')
+          } catch {
+            return json(response, 400, { code: 'invalid_params', message: 'Bad JSON request body' })
+          }
+          const { name = '', input } = parsed
           const handler = handlers.get(name)
           if (!handler)
             return json(response, 404, {
@@ -160,7 +176,7 @@ export function browserHost(): Plugin {
           try {
             const output = await handler(input, {
               panel: { id: 'preview', surface: 'panel', contributionId: 'git' },
-              signal: new AbortController().signal
+              signal: controller.signal
             })
             json(response, 200, { output: output ?? null })
           } catch (error) {

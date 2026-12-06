@@ -45,7 +45,7 @@ function rewriteHeader(patch: ParsedPatch, mode: PatchMode, partial: boolean): s
   const minus = header.findIndex((line) => line.startsWith('--- '))
   const plus = header.findIndex((line) => line.startsWith('+++ '))
   const toSide = (line: string, from: 'a/' | 'b/', to: 'a/' | 'b/') =>
-    line.replace(`"${from}`, `"${to}`).replace(` ${from}`, ` ${to}`)
+    line.replace(new RegExp(`^((?:---|\\+\\+\\+) "?)${from}`), `$1${to}`)
 
   // Staging some of a deleted file's lines leaves the file in place, smaller: a modification.
   if (mode === 'stage' && patch.isDeleted && partial && minus >= 0 && plus >= 0) {
@@ -66,6 +66,44 @@ function rewriteHeader(patch: ParsedPatch, mode: PatchMode, partial: boolean): s
   return header
 }
 
+/** Keeps `\\ No newline at end of file` valid when partial projection changes which line is last. */
+function normalizeNoNewline(lines: OutLine[]): OutLine[] {
+  const normalized: OutLine[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (!line) continue
+    if (!line.noNewline) {
+      normalized.push(line)
+      continue
+    }
+    let hasMoreOld = false
+    let hasMoreNew = false
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j]
+      if (!next) continue
+      if (next.marker !== '+') hasMoreOld = true
+      if (next.marker !== '-') hasMoreNew = true
+      if (hasMoreOld && hasMoreNew) break
+    }
+    if (line.marker === '-') {
+      normalized.push({ ...line, noNewline: !hasMoreOld })
+    } else if (line.marker === '+') {
+      normalized.push({ ...line, noNewline: !hasMoreNew })
+    } else if (!hasMoreOld && !hasMoreNew) {
+      normalized.push(line)
+    } else if (!hasMoreOld && hasMoreNew) {
+      normalized.push({ marker: '-', text: line.text, noNewline: true })
+      normalized.push({ marker: '+', text: line.text, noNewline: false })
+    } else if (hasMoreOld && !hasMoreNew) {
+      normalized.push({ marker: '-', text: line.text, noNewline: false })
+      normalized.push({ marker: '+', text: line.text, noNewline: true })
+    } else {
+      normalized.push({ ...line, noNewline: false })
+    }
+  }
+  return normalized
+}
+
 /**
  * The patch for the selected changed lines, or null when the selection holds no change.
  * Throws for a selection the patch format cannot express (discarding lines of a deleted file).
@@ -75,6 +113,9 @@ export function buildPartialPatch(
   selected: ReadonlySet<number>,
   mode: PatchMode
 ): string | null {
+  if (patch.isMultiSection) {
+    throw new Error('This file change must be committed or discarded as a whole')
+  }
   if (mode === 'discard' && patch.isDeleted) {
     throw new Error('Lines of a deleted file cannot be discarded one by one')
   }
@@ -85,17 +126,18 @@ export function buildPartialPatch(
   let partial = false
 
   for (const hunk of patch.hunks) {
-    const out: OutLine[] = []
+    const projectedLines: OutLine[] = []
     let hasChange = false
     for (const line of hunk.lines) {
       const projected = project(line, selected, mode)
       if (line.type !== 'context' && !selected.has(line.ordinal)) partial = true
       if (!projected) continue
       if (projected.marker !== ' ') hasChange = true
-      out.push(projected)
+      projectedLines.push(projected)
     }
     if (!hasChange) continue
 
+    const out = normalizeNoNewline(projectedLines)
     const sizes = counts(out)
     const header = hunkHeader(hunk, sizes, delta, mode)
     delta += sizes.new - sizes.old

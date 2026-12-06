@@ -28,7 +28,10 @@ export type Requests = {
     input: { sha: string; file: Pick<ChangedFile, 'path' | 'oldPath'> } & DiffOptions
     output: FileDiff
   }
-  'diff.stash': { input: { index: number; path: string }; output: FileDiff }
+  'diff.stash': {
+    input: { index: number; path: string; oldPath?: string } & DiffOptions
+    output: FileDiff
+  }
 
   'commit.create': {
     input: { summary: string; description: string; amend: boolean; files: FileSelection[] }
@@ -84,8 +87,8 @@ export type Requests = {
 
   'stash.list': { input: Record<string, never>; output: Stash[] }
   'stash.push': { input: { message?: string }; output: OpResult }
-  'stash.apply': { input: { index: number; drop: boolean }; output: OpResult }
-  'stash.drop': { input: { index: number }; output: OpResult }
+  'stash.apply': { input: { index: number; drop: boolean; sha?: string }; output: OpResult }
+  'stash.drop': { input: { index: number; sha?: string }; output: OpResult }
   'stash.files': { input: { index: number }; output: ChangedFile[] }
 
   'operation.abort': { input: Record<string, never>; output: OpResult }

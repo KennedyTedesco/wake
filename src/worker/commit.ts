@@ -1,16 +1,16 @@
 // `commit.*` and `changes.*`: the GitHub Desktop model. The index is an implementation detail: a
 // commit holds exactly the files and lines the person ticked, whatever was staged before.
-import { access, appendFile, readFile, rm } from 'node:fs/promises'
-import { isAbsolute, join, normalize, relative, sep } from 'node:path'
+import { access, appendFile, constants, readFile, realpath, rm } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { parsePatch } from '../shared/diff/parse'
 import { buildPartialPatch } from '../shared/diff/patch'
 import type { OpResult } from '../shared/model'
 import type { RequestInput, RequestOutput, WorkingFileRef } from '../shared/protocol'
-import { patchHash, requirePath, resolveCommit, workingPatch } from './diff'
+import { insideRoot, patchHash, requirePath, resolveCommit, workingPatch } from './diff'
 import { type Failure, failure, gitFailure, hostError, ok } from './failure'
 import { type GitOptions, HOOK_TIMEOUT_MS } from './git'
 import type { RepoContext } from './repo'
-import { isAncestor, readStatus } from './status'
+import { isHeadPushed, readOperation, readStatus } from './status'
 
 /** Runs a mutating git command and answers its `OpResult`. */
 export async function runOp(
@@ -66,7 +66,7 @@ async function selectionPatch(
   }
 }
 
-async function hookInstalled(ctx: RepoContext): Promise<boolean> {
+export async function hookInstalled(ctx: RepoContext): Promise<boolean> {
   const configured = (
     await ctx.git.run(['config', '--path', 'core.hooksPath'], { readOnly: true })
   ).stdout.trim()
@@ -75,9 +75,10 @@ async function hookInstalled(ctx: RepoContext): Promise<boolean> {
       ? configured
       : join(ctx.root, configured)
     : join(ctx.commonDir, 'hooks')
+  const mode = process.platform === 'win32' ? constants.F_OK : constants.X_OK
   for (const hook of ['pre-commit', 'prepare-commit-msg', 'commit-msg']) {
     if (
-      await access(join(dir, hook)).then(
+      await access(join(dir, hook), mode).then(
         () => true,
         () => false
       )
@@ -87,13 +88,49 @@ async function hookInstalled(ctx: RepoContext): Promise<boolean> {
   return false
 }
 
+async function saveIndexTree(ctx: RepoContext): Promise<string | null> {
+  const result = await ctx.git.run(['write-tree'], { readOnly: true })
+  return result.exitCode === 0 ? result.stdout.trim() : null
+}
+
+async function restoreIndexTree(ctx: RepoContext, tree: string | null): Promise<void> {
+  if (!tree) return
+  await ctx.git.run(['read-tree', '--reset', tree]).catch(() => {})
+}
+
 export async function createCommit(
   ctx: RepoContext,
   input: RequestInput<'commit.create'>
 ): Promise<RequestOutput<'commit.create'>> {
-  const summary = input.summary.trim()
+  let summary = input.summary.trim()
+  const description = input.description.trim()
   if (!summary && !input.amend) throw hostError('invalid_params', 'Write a summary first')
   if (!Array.isArray(input.files)) throw hostError('invalid_params', 'Bad file list')
+
+  const op = readOperation(ctx)
+  if (op === 'rebase' || op === 'cherry-pick' || op === 'revert') {
+    return failure('other', `Finish or abort the ${op} in progress before committing.`)
+  }
+  const status = await readStatus(ctx)
+  const conflicted = status.files.filter((file) => file.kind === 'conflicted')
+  if (conflicted.length > 0) {
+    const names = conflicted.map((file) => file.path).join(', ')
+    return failure('conflicts', `Resolve the conflicts first: ${names}.`)
+  }
+  // During a merge, resetting the index and staging a subset would silently drop merged changes.
+  if (op === 'merge') {
+    const hasLinePick = input.files.some((file) => file.selection.kind === 'lines')
+    const selectedPaths = new Set(input.files.map((file) => file.path))
+    const missingTracked = status.files.some(
+      (file) => file.kind !== 'untracked' && !selectedPaths.has(file.path)
+    )
+    if (hasLinePick || missingTracked) {
+      return failure(
+        'other',
+        'Cannot create a partial commit during a merge. Include all merged files or use Continue merge.'
+      )
+    }
+  }
 
   // Check every line selection before touching the index, so a stale one changes nothing.
   const partials: string[] = []
@@ -116,18 +153,28 @@ export async function createCommit(
     if (built.patch) partials.push(built.patch)
   }
 
+  if (input.amend && !summary && description) {
+    summary = (await lastMessage(ctx)).summary
+  }
+
+  const savedTree = await saveIndexTree(ctx)
+  const rollback = async <T>(out: T): Promise<T> => {
+    await restoreIndexTree(ctx, savedTree)
+    return out
+  }
+
   const reset = await resetIndex(ctx)
-  if (!reset.ok) return reset
+  if (!reset.ok) return rollback(reset)
   const added = await runWithPaths(ctx, ['add', '-A'], whole)
-  if (!added.ok) return added
+  if (!added.ok) return rollback(added)
   for (const patch of partials) {
     const applied = await runOp(ctx, ['apply', '--cached', '--whitespace=nowarn', '-'], {
       stdin: patch
     })
-    if (!applied.ok) return applied
+    if (!applied.ok) return rollback(applied)
   }
 
-  const message = input.description.trim() ? `${summary}\n\n${input.description.trim()}` : summary
+  const message = description ? `${summary}\n\n${description}` : summary
   const args = [
     'commit',
     ...(input.amend ? ['--amend'] : []),
@@ -135,28 +182,26 @@ export async function createCommit(
   ]
   const result = await ctx.git.run(args, { stdin: message, timeoutMs: HOOK_TIMEOUT_MS })
   if (result.exitCode !== 0) {
-    return gitFailure(args, result, { hookRan: await hookInstalled(ctx), command: 'git commit' })
+    return rollback(
+      gitFailure(args, result, {
+        hookRan: await hookInstalled(ctx),
+        command: input.amend ? 'git commit --amend' : 'git commit'
+      })
+    )
   }
   const sha = (await ctx.git.read(['rev-parse', 'HEAD'], { readOnly: true })).trim()
   return ok({ sha })
 }
 
-/** Puts every changed path of the index back to HEAD, so it holds only what the commit adds. */
+/** Puts the index back to HEAD (or empty on an unborn branch) in O(index) time. */
 async function resetIndex(ctx: RepoContext): Promise<OpResult> {
-  const status = await readStatus(ctx, Number.POSITIVE_INFINITY)
-  const paths = status.files
-    .filter((file) => file.kind !== 'untracked')
-    .flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))
-  if (await hasHead(ctx)) return runWithPaths(ctx, ['reset', '-q'], paths)
-  return runWithPaths(ctx, ['rm', '--cached', '-r', '-q', '--ignore-unmatch'], paths)
+  if (await hasHead(ctx)) return runOp(ctx, ['read-tree', '--reset', 'HEAD'])
+  return runOp(ctx, ['read-tree', '--empty'])
 }
 
 export async function undoCommit(ctx: RepoContext): Promise<RequestOutput<'commit.undo'>> {
   if (!(await hasHead(ctx))) return failure('other', 'There is no commit to undo.')
-  const upstream = await ctx.git.run(['rev-parse', '--verify', '-q', '@{upstream}'], {
-    readOnly: true
-  })
-  if (upstream.exitCode === 0 && (await isAncestor(ctx, 'HEAD', '@{upstream}'))) {
+  if (await isHeadPushed(ctx)) {
     return failure(
       'other',
       'This commit is already pushed, so it cannot be undone. Revert it instead.'
@@ -168,6 +213,12 @@ export async function undoCommit(ctx: RepoContext): Promise<RequestOutput<'commi
   const hasParent =
     (await ctx.git.run(['rev-parse', '--verify', '-q', 'HEAD^1'], { readOnly: true })).exitCode ===
     0
+  if (!hasParent) {
+    const symbolic = await ctx.git.run(['symbolic-ref', '-q', 'HEAD'], { readOnly: true })
+    if (symbolic.exitCode !== 0) {
+      return failure('other', 'Cannot undo the initial commit while HEAD is detached.')
+    }
+  }
   const undone = hasParent
     ? await runOp(ctx, ['reset', '--soft', 'HEAD~1'])
     : await runOp(ctx, ['update-ref', '-d', 'HEAD'])
@@ -204,15 +255,20 @@ export async function cherryPick(ctx: RepoContext, input: { sha: string }): Prom
   })
 }
 
-/** The absolute path of a repository file, refusing any path that leaves the repository. */
-export function insideRoot(ctx: RepoContext, path: string): string {
-  requirePath(path)
-  const full = join(ctx.root, normalize(path))
-  const rel = relative(ctx.root, full)
-  if (isAbsolute(path) || !rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw hostError('invalid_params', `${path} is outside the repository`)
+async function existsInHead(ctx: RepoContext, path: string): Promise<boolean> {
+  const result = await ctx.git.run(['cat-file', '-e', `HEAD:${path}`], { readOnly: true })
+  return result.exitCode === 0
+}
+
+/** Checks that the parent directory resolves inside the repo root so symlink dirs cannot escape. */
+async function assertParentInsideRoot(ctx: RepoContext, full: string, path: string): Promise<void> {
+  const rootReal = await realpath(ctx.root).catch(() => ctx.root)
+  const parentReal = await realpath(dirname(full)).catch(() => null)
+  if (!parentReal) return
+  const rel = relative(rootReal, parentReal)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw hostError('invalid_params', `${path} traverses outside the repository`)
   }
-  return full
 }
 
 export async function discardChanges(
@@ -234,6 +290,13 @@ export async function discardChanges(
       remove.push(file.path)
     } else if (file.kind === 'renamed' || file.kind === 'copied') {
       if (file.oldPath) restore.push(file.oldPath)
+      if (await existsInHead(ctx, file.path)) {
+        restore.push(file.path)
+      } else {
+        unstage.push(file.path)
+        remove.push(file.path)
+      }
+    } else if (file.kind === 'conflicted' && !(await existsInHead(ctx, file.path))) {
       unstage.push(file.path)
       remove.push(file.path)
     } else {
@@ -241,19 +304,24 @@ export async function discardChanges(
     }
   }
 
-  const restored = await runWithPaths(
-    ctx,
-    ['restore', '--source=HEAD', '--staged', '--worktree'],
-    restore
-  )
-  if (!restored.ok) return restored
+  // Unstage and delete before restoring so case-only renames on APFS/NTFS restore cleanly.
   const unstaged = await runWithPaths(
     ctx,
     ['rm', '--cached', '-r', '-q', '-f', '--ignore-unmatch'],
     unstage
   )
   if (!unstaged.ok) return unstaged
-  for (const path of remove) await rm(insideRoot(ctx, path), { force: true, recursive: true })
+  for (const path of remove) {
+    const full = insideRoot(ctx, path)
+    await assertParentInsideRoot(ctx, full, path)
+    await rm(full, { force: true, recursive: true })
+  }
+  const restored = await runWithPaths(
+    ctx,
+    ['restore', '--source=HEAD', '--staged', '--worktree'],
+    restore
+  )
+  if (!restored.ok) return restored
   return ok()
 }
 
@@ -262,13 +330,27 @@ export async function discardLines(
   input: RequestInput<'changes.discardLines'>
 ): Promise<OpResult> {
   const { file } = input
-  requirePath(file.path)
+  insideRoot(ctx, file.path)
   if (file.kind === 'deleted') throw hostError('invalid_params', 'Restore the whole file instead')
   if (!Array.isArray(input.lines)) throw hostError('invalid_params', 'Bad line list')
   const built = await selectionPatch(ctx, file, input.hash, input.lines, 'discard')
   if ('ok' in built) return built
   if (!built.patch) return ok()
-  return runOp(ctx, ['apply', '--reverse', '--whitespace=nowarn', '-'], { stdin: built.patch })
+  const applied = await runOp(ctx, ['apply', '--reverse', '--whitespace=nowarn', '-'], {
+    stdin: built.patch
+  })
+  if (!applied.ok) return applied
+  // If the file was staged (e.g. after Undo) and now matches HEAD, clear its stale index entry.
+  if (file.kind !== 'untracked' && (await hasHead(ctx))) {
+    const stillChanged = await ctx.git.run(['diff', '--quiet', 'HEAD', '--', file.path], {
+      readOnly: true,
+      literalPaths: true
+    })
+    if (stillChanged.exitCode === 0) {
+      await ctx.git.run(['reset', '-q', 'HEAD', '--', file.path], { literalPaths: true })
+    }
+  }
+  return ok()
 }
 
 export async function ignorePattern(

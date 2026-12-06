@@ -1,14 +1,15 @@
 // `operation.*` and `conflict.resolve`: finishing or leaving a merge, rebase, cherry-pick or revert.
-import { readFile } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import type { OpResult } from '../shared/model'
 import type { RequestInput } from '../shared/protocol'
-import { insideRoot, runOp } from './commit'
+import { hookInstalled, runOp } from './commit'
+import { insideRoot } from './diff'
 import { failure, gitFailure } from './failure'
 import { HOOK_TIMEOUT_MS } from './git'
 import type { RepoContext } from './repo'
 import { readOperation, readStatus } from './status'
 
-const CONFLICT_MARKERS = /^(?:<{7}|>{7})(?: |$)/m
+const CONFLICT_MARKERS = /^(?:<{7}|>{7})(?: |\r?$)/m
 const NO_EDITOR = { GIT_EDITOR: 'true' }
 
 export async function abortOperation(ctx: RepoContext): Promise<OpResult> {
@@ -27,9 +28,17 @@ export async function continueOperation(ctx: RepoContext): Promise<OpResult> {
     return failure('conflicts', `Resolve the conflicts first: ${names}.`)
   }
   const options = { env: NO_EDITOR, timeoutMs: HOOK_TIMEOUT_MS }
-  if (operation === 'merge') return runOp(ctx, ['commit', '--no-edit'], options)
+  if (operation === 'merge') {
+    return runOp(ctx, ['commit', '--no-edit'], {
+      ...options,
+      hookRan: await hookInstalled(ctx),
+      command: 'git commit --no-edit'
+    })
+  }
   return runOp(ctx, [operation, '--continue'], options)
 }
+
+const MAX_CONFLICT_SCAN_BYTES = 10 * 1024 * 1024
 
 export async function resolveConflict(
   ctx: RepoContext,
@@ -38,9 +47,12 @@ export async function resolveConflict(
   const full = insideRoot(ctx, input.path)
   const literal = { literalPaths: true }
   if (input.using === 'working') {
-    const content = await readFile(full, 'utf8').catch(() => null)
-    if (content !== null && CONFLICT_MARKERS.test(content)) {
-      return failure('conflicts', 'Resolve the conflict markers first.')
+    const info = await lstat(full).catch(() => null)
+    if (info?.isFile() && info.size <= MAX_CONFLICT_SCAN_BYTES) {
+      const raw = await readFile(full).catch(() => null)
+      if (raw !== null && !raw.includes(0) && CONFLICT_MARKERS.test(raw.toString('utf8'))) {
+        return failure('conflicts', 'Resolve the conflict markers first.')
+      }
     }
     return runOp(ctx, ['add', '-A', '--', input.path], literal)
   }

@@ -23,6 +23,8 @@ export type ParsedPatch = {
   isDeleted: boolean
   isRename: boolean
   isBinary: boolean
+  /** True when git emitted more than one `diff --git` section (e.g. typechange or low-similarity rename). */
+  isMultiSection: boolean
   /** Set when only the file mode changes, such as a script made executable. */
   modeChange: { from: string; to: string } | null
   hunks: Hunk[]
@@ -44,6 +46,7 @@ export function parsePatch(patch: string): ParsedPatch {
     isDeleted: false,
     isRename: false,
     isBinary: false,
+    isMultiSection: false,
     modeChange: null,
     hunks: [],
     changedLineCount: 0,
@@ -51,10 +54,18 @@ export function parsePatch(patch: string): ParsedPatch {
     deletions: 0
   }
 
+  let sections = 0
   let oldMode: string | null = null
   let index = 0
   for (; index < lines.length; index++) {
     const line = lines[index] ?? ''
+    if (line.startsWith('diff --git ')) {
+      sections++
+      if (sections > 1) {
+        result.isMultiSection = true
+        break
+      }
+    }
     if (line.startsWith('@@ ')) break
     result.header.push(line)
     if (line.startsWith('new file mode')) result.isNew = true
@@ -69,7 +80,14 @@ export function parsePatch(patch: string): ParsedPatch {
 
   let ordinal = 0
   while (index < lines.length) {
-    const match = HUNK_HEADER.exec(lines[index] ?? '')
+    const current = lines[index] ?? ''
+    if (current.startsWith('diff --git ')) {
+      sections++
+      if (sections > 1) result.isMultiSection = true
+      index++
+      continue
+    }
+    const match = HUNK_HEADER.exec(current)
     if (!match) {
       index++
       continue
@@ -128,8 +146,8 @@ export function allChangedLines(patch: ParsedPatch): number[] {
   return Array.from({ length: patch.changedLineCount }, (_, ordinal) => ordinal)
 }
 
-/** Whether line-by-line selection makes sense for this file. Renames, binaries and pure mode
- *  changes are committed or discarded as a whole. */
+/** Whether line-by-line selection makes sense for this file. Renames, binaries, multi-section
+ *  diffs (such as typechanges), and pure mode changes are committed or discarded as a whole. */
 export function supportsLineSelection(patch: ParsedPatch): boolean {
-  return !patch.isBinary && !patch.isRename && patch.changedLineCount > 0
+  return !patch.isBinary && !patch.isRename && !patch.isMultiSection && patch.changedLineCount > 0
 }

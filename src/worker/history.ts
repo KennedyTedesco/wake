@@ -77,6 +77,14 @@ async function hasUpstream(ctx: RepoContext): Promise<boolean> {
   return result.exitCode === 0
 }
 
+/** Whether a single commit is not reachable from the upstream (or any remote branch). */
+async function isCommitUnpushed(ctx: RepoContext, sha: string): Promise<boolean> {
+  const range = (await hasUpstream(ctx))
+    ? [sha, '--not', '@{upstream}']
+    : [sha, '--not', '--remotes']
+  const result = await ctx.git.run(['rev-list', '--max-count=1', ...range], { readOnly: true })
+  return result.exitCode === 0 && result.stdout.trim() === sha
+}
 /** Commits of `tip` that its upstream (or, with none, any remote branch) lacks. */
 async function unpushedCommits(ctx: RepoContext, tip: string): Promise<Set<string>> {
   const range = (await hasUpstream(ctx))
@@ -172,7 +180,11 @@ export function parseNumstat(
   for (let i = 0; i < fields.length; i++) {
     const entry = fields[i] ?? ''
     if (!entry) continue
-    const [added = '-', deleted = '-', path = ''] = entry.split('\t')
+    const firstTab = entry.indexOf('\t')
+    const secondTab = firstTab >= 0 ? entry.indexOf('\t', firstTab + 1) : -1
+    const added = firstTab >= 0 ? entry.slice(0, firstTab) : '-'
+    const deleted = secondTab >= 0 ? entry.slice(firstTab + 1, secondTab) : '-'
+    const path = secondTab >= 0 ? entry.slice(secondTab + 1) : ''
     // A rename leaves the path empty and names both sides in the next two fields.
     let newPath = path
     if (!newPath) {
@@ -207,9 +219,9 @@ export async function readDetails(
     ctx.git.read(['log', '-1', `--format=${LOG_FORMAT}`, sha, '--'], { readOnly: true }),
     ctx.git.read([...range, '--name-status'], { readOnly: true }),
     ctx.git.read([...range, '--numstat'], { readOnly: true }),
-    unpushedCommits(ctx, sha)
+    isCommitUnpushed(ctx, sha)
   ])
-  const [commit] = parseLog(log, unpushed)
+  const [commit] = parseLog(log, unpushed ? new Set([sha]) : new Set())
   if (!commit) throw hostError('action_failed', `Could not read commit ${sha}`)
   const counts = parseNumstat(numstat)
   const files: CommitFile[] = parseNameStatus(nameStatus).map((file) => ({

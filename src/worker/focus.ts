@@ -24,10 +24,12 @@ export type FocusTracker = {
 }
 
 export function createFocusTracker(orca: OrcaWorkerApi, onChange: () => void): FocusTracker {
-  // `undefined` until the first event: the context is not known yet.
+  // `undefined` until the first event or fallback read: the context is not known yet.
   let context: WorkspaceContext | undefined
   let focusKey: string | null = null
   let list: { at: number; rows: WorkspaceRow[] } | null = null
+  let inflightList: Promise<{ rows: WorkspaceRow[]; fetched: boolean }> | null = null
+  let inflightContext: Promise<WorkspaceContext> | null = null
   let firstEventArrived = () => {}
   const firstEvent = new Promise<void>((resolve) => {
     firstEventArrived = resolve
@@ -43,22 +45,45 @@ export function createFocusTracker(orca: OrcaWorkerApi, onChange: () => void): F
   })
 
   async function readContext(): Promise<WorkspaceContext> {
-    if (context === undefined) {
-      const timeout = new Promise<void>((resolve) => setTimeout(resolve, FIRST_EVENT_WAIT_MS))
-      await Promise.race([firstEvent, timeout])
-    }
     if (context !== undefined) return context
-    if (!orca.host.has('workspace.readContext')) return null
-    return orca.host.call('workspace.readContext', {}).catch(() => null)
+    if (!inflightContext) {
+      inflightContext = (async () => {
+        if (orca.host.has('workspace.readContext')) {
+          const direct = await orca.host.call('workspace.readContext', {}).catch(() => undefined)
+          if (direct !== undefined) {
+            if (context === undefined) context = direct
+            firstEventArrived()
+            return context
+          }
+        }
+        const timeout = new Promise<void>((resolve) => setTimeout(resolve, FIRST_EVENT_WAIT_MS))
+        await Promise.race([firstEvent, timeout])
+        return context ?? null
+      })().finally(() => {
+        inflightContext = null
+      })
+    }
+    return inflightContext
   }
 
-  async function rows(fresh: boolean): Promise<WorkspaceRow[]> {
-    if (!fresh && list && Date.now() - list.at < LIST_TTL_MS) return list.rows
-    if (!orca.host.has('workspace.list')) return []
-    const answer = await orca.host.call('workspace.list', {}).catch(() => null)
-    if (!answer) return list?.rows ?? []
-    list = { at: Date.now(), rows: answer.workspaces }
-    return answer.workspaces
+  async function rows(fresh: boolean): Promise<{ rows: WorkspaceRow[]; fetched: boolean }> {
+    if (!fresh && list && Date.now() - list.at < LIST_TTL_MS) {
+      return { rows: list.rows, fetched: false }
+    }
+    if (!orca.host.has('workspace.list')) return { rows: [], fetched: false }
+    if (!inflightList) {
+      inflightList = orca.host
+        .call('workspace.list', {})
+        .then((answer) => {
+          list = { at: Date.now(), rows: answer.workspaces }
+          return { rows: answer.workspaces, fetched: true }
+        })
+        .catch(() => ({ rows: list?.rows ?? [], fetched: false }))
+        .finally(() => {
+          inflightList = null
+        })
+    }
+    return inflightList
   }
 
   function match(rows: WorkspaceRow[], focused: NonNullable<WorkspaceContext>) {
@@ -74,7 +99,11 @@ export function createFocusTracker(orca: OrcaWorkerApi, onChange: () => void): F
     async current() {
       const focused = await readContext()
       if (!focused) return null
-      const row = match(await rows(false), focused) ?? match(await rows(true), focused)
+      const initial = await rows(false)
+      let row = match(initial.rows, focused)
+      if (!row && !initial.fetched) {
+        row = match((await rows(true)).rows, focused)
+      }
       if (!row) return null
       const local = row.hostId === null || row.hostId === 'local'
       return { id: row.id, name: row.name, path: row.path, remoteHostId: local ? null : row.hostId }

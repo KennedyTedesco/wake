@@ -79,6 +79,28 @@ describe('parsePatch', () => {
     const del = patch.hunks[0]?.lines.find((l) => l.type === 'del')
     expect(del).toMatchObject({ text: 'b', noNewline: true })
   })
+
+  it('marks multi-section patches as non-selectable', () => {
+    const multi = parsePatch(
+      [
+        'diff --git a/old.txt b/old.txt',
+        'deleted file mode 100644',
+        '--- a/old.txt',
+        '+++ /dev/null',
+        '@@ -1 +0,0 @@',
+        '-old',
+        'diff --git a/new.txt b/new.txt',
+        'new file mode 100644',
+        '--- /dev/null',
+        '+++ b/new.txt',
+        '@@ -0,0 +1 @@',
+        '+new',
+        ''
+      ].join('\n')
+    )
+    expect(multi.isMultiSection).toBe(true)
+    expect(() => buildPartialPatch(multi, new Set([0]), 'stage')).toThrow()
+  })
 })
 
 describe('buildPartialPatch: stage', () => {
@@ -153,6 +175,16 @@ describe('buildPartialPatch: stage', () => {
     stage(buildPartialPatch(patch, ordinalsOf(patch, ['-b', '+b']), 'stage') ?? '')
     expect(repo.git('show', ':a.txt')).toBe('a\nb\n')
   })
+
+  it('stages only the appended line when the old file had no trailing newline', () => {
+    repo = createRepo()
+    repo.write('a.txt', 'a\nb')
+    repo.commitAll('init')
+    repo.write('a.txt', 'a\nb\nc\n')
+    const patch = workingDiff('a.txt')
+    stage(buildPartialPatch(patch, ordinalsOf(patch, ['+c']), 'stage') ?? '')
+    expect(repo.git('show', ':a.txt')).toBe('a\nb\nc\n')
+  })
 })
 
 describe('buildPartialPatch: discard', () => {
@@ -187,5 +219,15 @@ describe('buildPartialPatch: discard', () => {
     repo.git('reset', '-q')
     const patch = workingDiff('a.txt')
     expect(() => buildPartialPatch(patch, new Set([0]), 'discard')).toThrow()
+  })
+
+  it('discards safely when both old and new end without a trailing newline', () => {
+    repo = createRepo()
+    repo.write('a.txt', 'a\nb')
+    repo.commitAll('init')
+    repo.write('a.txt', 'a\nB\nc')
+    const patch = workingDiff('a.txt')
+    discard(buildPartialPatch(patch, ordinalsOf(patch, ['-b', '+B']), 'discard') ?? '')
+    expect(repo.read('a.txt')).toBe('a\nb\nc')
   })
 })

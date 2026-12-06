@@ -144,6 +144,8 @@ export type Stash = {
   index: number
   /** `stash@{n}`. */
   ref: string
+  /** Commit SHA of the stash entry, used to guard apply/drop against shifting indexes. */
+  sha: string
   message: string
   branch: string | null
   date: number
