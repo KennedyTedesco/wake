@@ -1,7 +1,7 @@
 /* Orca hands its theme to plugin frames as --orca-* variables and a light/dark class on <html>.
    Every color here derives from them, so the panel follows any Orca theme. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: var(--orca-background, oklch(0.99 0 none));
   --fg: var(--orca-foreground, oklch(0.2 0 none));
   --card: var(--orca-card, var(--bg));
@@ -45,6 +45,7 @@
 
 :root.dark,
 html.dark {
+  color-scheme: dark;
   --surface: color-mix(in oklch, var(--fg) 4%, var(--bg));
   --selected: color-mix(in oklch, var(--primary) 16%, transparent);
   --selected-strong: color-mix(in oklch, var(--primary) 26%, transparent);
