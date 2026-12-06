@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "wake",
   "name": "Wake",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A Git panel that works like GitHub Desktop: commit exactly the lines you want, send review notes to your agent, read each commit like a pull request, and switch, pull and push without leaving Orca.",
   "license": "MIT",
   "author": {
@@ -105,32 +105,32 @@
   ],
   "cover": {
     "path": "docs/images/changes.webp",
-    "alt": "Orca with Wake open in a tab next to two terminals: changed files as a tree, two lines left out of the commit, moved code, and the branch in the status bar"
+    "alt": "Wake open in an Orca tab beside terminal tabs, showing the file tree, partial line selection, moved code, and the commit box"
   },
   "screenshots": [
     {
       "path": "docs/images/notes.webp",
-      "alt": "Review notes in Wake: a note on two lines of the diff, selected code with the Add a note button under it, and the list of notes with the agents to send them to",
+      "alt": "Review notes in Wake showing an inline note on lines 13 to 14, selected code with the floating Add a note button, and the notes drawer with running agents",
       "caption": "Send review notes to your agent"
     },
     {
       "path": "docs/images/history.webp",
-      "alt": "A Zustand commit with three files: the commit list, the file tree, and every diff on one page",
+      "alt": "History view showing commits with branch and tag badges, a changed-files tree, and inline file diffs on one scrolling page",
       "caption": "Read a commit like a pull request"
     },
     {
       "path": "docs/images/side-by-side.webp",
-      "alt": "A side-by-side diff with changed words marked and a function that moved, with the list folded to a rail of icons",
+      "alt": "Side-by-side diff with word-level highlights, moved code link, partial line selection, and the gutter note button on hover",
       "caption": "Side by side, with moved code marked"
     },
     {
       "path": "docs/images/branches.webp",
-      "alt": "The branch menu under the current branch: a filter, the default branch, and the recent branches with the time of their last commit",
+      "alt": "Branch menu under the current branch with filter input, default branch, recent branches, and per-branch actions",
       "caption": "Branches, pull and push in one place"
     },
     {
       "path": "docs/images/light.webp",
-      "alt": "Wake in a light Orca theme",
+      "alt": "Wake in Orca's light theme showing the folder tree, inline review note, partial line selection, and commit box",
       "caption": "Follows your Orca theme",
       "theme": "light"
     }

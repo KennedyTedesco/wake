@@ -1,128 +1,131 @@
-<p align="center"><img src="docs/images/icon.png" width="96" height="96" alt="The Wake icon: two trails that meet behind a boat"></p>
+<p align="center"><img src="docs/images/icon.png" width="96" height="96" alt="Wake icon"></p>
 
 <h1 align="center">Wake</h1>
 
-<p align="center">A Git panel for <a href="https://orca.dev">Orca</a> that works like GitHub Desktop.</p>
+<p align="center">A GitHub Desktop style Git panel for <a href="https://orca.dev">Orca</a>.</p>
 
 <p align="center"><a href="https://github.com/KennedyTedesco/wake/actions/workflows/ci.yml"><img src="https://github.com/KennedyTedesco/wake/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
 
-Your agents change a lot of files. Wake shows you what changed, sends your review notes back to the agent, lets you commit exactly the lines you want, and shows the history one commit at a time, without leaving Orca.
+When coding agents edit dozens of files in your workspace, you still need to read the diff, push back on mistakes, and commit clean chunks. Wake puts that workflow inside Orca so you can review changes, send line-pinned notes back to your agent, commit exact lines, and inspect history without switching apps.
 
-![Orca with Wake open in a tab next to two terminal tabs: the projects in Orca's sidebar, changed files as a folder tree, two lines left out of the commit, code that moved, the commit message, and the branch in Orca's status bar](docs/images/changes.webp)
-
-## Contents
-
-- [Install](#install)
-- [Open Wake](#open-wake)
-- [Commit only what you mean](#commit-only-what-you-mean)
-- [Send review notes to your agent](#send-review-notes-to-your-agent)
-- [Read a commit like a pull request](#read-a-commit-like-a-pull-request)
-- [Diffs that are easy to read](#diffs-that-are-easy-to-read)
-- [Branches, pull and push](#branches-pull-and-push)
-- [Settings](#settings)
-- [Good to know](#good-to-know)
+![Wake open in an Orca tab beside terminal tabs, showing the file tree, partial line selection, moved code, and the commit box](docs/images/changes.webp)
 
 ## Install
 
-You need Orca 1.4.260 or later.
+Wake requires Orca 1.4.260 or later.
 
-1. In Orca, open **Settings → Plugins**, choose **Add plugin**, then **From a Git URL…**
-2. Paste this URL and choose **Install**:
-
-   ```text
-   https://github.com/KennedyTedesco/wake
-   ```
-
-3. Orca shows what Wake can access. Wake runs `git` on your computer, so it asks for full access. Turn it on.
-
-From a terminal, this does the same:
+Install from the [Orca plugin directory](https://orca.dev/plugins/kennedytedesco.wake?catalog=community), or run this command in a terminal:
 
 ```sh
 orca plugin install KennedyTedesco/wake
 ```
 
-Wake is also published to Orca's community plugin directory: [open Wake in Orca](https://orca.dev/plugins/kennedytedesco.wake?catalog=community).
+To install from Git directly inside Orca:
+
+1. Open **Settings > Plugins**, select **Add plugin**, then select **From a Git URL...**.
+2. Paste `https://github.com/KennedyTedesco/wake` and select **Install**.
+3. Approve Wake's permissions. Wake runs `git` locally in your workspaces, so it asks for full access.
 
 ## Open Wake
 
-Wake puts the current branch in Orca's status bar, at the bottom right. Click it, or press `⌘⇧G`, and Wake opens in a full-size tab next to your terminals.
+Wake adds the current branch to Orca's status bar at the bottom right. Click the branch or press `⌘⇧G` to open Wake as a full-size tab beside your terminals.
 
-<p align="center"><img src="docs/images/open-wake.webp" width="640" alt="Orca's status bar with the branch item that opens Wake marked, and the shortcut Command Shift G"></p>
+<p align="center"><img src="docs/images/open-wake.webp" width="640" alt="Orca status bar highlighting the branch button that opens Wake with Command Shift G"></p>
 
-| Where                                   | How                                                                   |
-| --------------------------------------- | --------------------------------------------------------------------- |
-| A full-size tab, next to your terminals | Click the branch in the status bar, `⌘⇧G`, or **Wake: Open in a tab** |
-| The right sidebar                       | `⌘⌥G`, or **Wake: Show in the sidebar**                               |
+| View          | How to open                                                                     |
+| ------------- | ------------------------------------------------------------------------------- |
+| Full-size tab | Click the branch in the status bar, press `⌘⇧G`, or run **Wake: Open in a tab** |
+| Right sidebar | Press `⌘⌥G` or run **Wake: Show in the sidebar**                                |
 
-In the tab, press `Esc` to go back to your terminal. On Windows and Linux, use `Ctrl` for `⌘` and `Alt` for `⌥`. The **Wake:** commands are in Orca's command palette.
+Press `Esc` in the tab to return to your terminal. On Windows and Linux, use `Ctrl` in place of `⌘` and `Alt` in place of `⌥`.
 
-Orca opens a tab only for a file. For this, Wake puts a small file named `Wake` at the root of the workspace and tells git to ignore it. You can delete the file at any time. It also gives you a way in from the **+** menu of the tab bar: click **+**, type `Wake`, and press `Enter`.
+Because Orca opens editor tabs for files, Wake writes a tiny ignored file named `Wake` in the workspace root. You can delete it at any time. It also lets you open Wake from the tab bar's **+** menu by typing `Wake`.
 
-## Commit only what you mean
+## Commit exact lines
 
-Every changed file is in a folder tree, with a checkbox on each file and each folder. Click a line number to keep that line out of the commit, or drag over several lines. Everything you exclude stays in your working tree for the next commit.
+Changed files appear in a filterable folder tree (or flat list) with checkboxes on every file and folder.
 
-The ✨ button writes the commit message from the lines you kept. It uses the coding agent that you already have: Claude Code, Codex, Gemini CLI or OpenCode. If the commit was a mistake, **Undo** puts it back until you push.
+- Click a line number in the diff to include or exclude that line. Drag or `Shift+click` to toggle a range, or toggle an entire hunk from its header.
+- Partial files show how many changed lines are included (such as `26/27`). Excluded lines stay in your working tree for the next commit.
+- Click **Discard** on a hunk header to revert that hunk alone without touching the rest of the file.
+- Use the sparkle button in the summary field to draft a commit message from the lines you kept. Wake runs the coding agent CLI you already have installed (Claude Code, Codex, Gemini CLI, or OpenCode).
+- Click **Undo** above the commit box to move the latest unpushed commit back into your working tree.
+- Stash all changes or pick **Stash with message...** from the changes menu.
 
 ## Send review notes to your agent
 
-Review the agent's work the way you review a pull request. Select code in a diff with the mouse, as in any editor, and click **Add a note** under the selection. You can also hover a line and click **+**, or drag the **+** over more lines. A box marks the lines while you pick them and while you write, and a thin bar stays on lines that have a note. To note a whole file, use the note button in the file header. Notes work on your uncommitted changes and on every commit in the history.
+Comment on an agent's changes the way you review a pull request. Select lines of code and click **Add a note**, hover a line and drag the **+** button down the gutter, or click the note button in the file header to note the whole file. Notes work on uncommitted changes, stashes, and commits in history.
 
-Your notes collect in a list next to the **Changes** and **History** tabs. Each note shows its file, its lines and the code on them. You can edit or remove a note there, or click it to go back to the diff. The notes stay until you send them, also when you close Orca.
+Notes are saved per repository and collected in the notes drawer next to the **Changes** and **History** tabs. Click any note in the drawer to jump back to its exact file and line.
 
-When you are ready, pick an agent that runs in the workspace and click **Send**. Wake pastes all notes as one prompt, in the format of Orca's own diff notes. For each note, the agent gets the file, the line numbers, the code of those lines as diff lines (`+` added, `-` removed) and your comment, so it knows where to look and what changed there. You can also start a new agent with the notes, or copy them as text. Turn off **Submit at once** to add to the prompt before you press Enter.
+When you finish reviewing, choose a running agent in the workspace and click **Send**. Wake formats every note into one prompt with the file path, line numbers, diff excerpt (`+` and `-` lines), and your comment. Turn off **Submit at once** to paste the prompt without pressing Enter, start a **New agent**, or copy the formatted notes to your clipboard.
 
-![Review notes in Wake: a note on two lines of the diff, selected code with the Add a note button under it, and the list of notes with the agents to send them to](docs/images/notes.webp)
+![Review notes in Wake showing an inline note on lines 13 to 14, selected code with the floating Add a note button, and the notes drawer with running agents](docs/images/notes.webp)
 
 ## Read a commit like a pull request
 
-Open a commit and all of its files are on one page, the way GitHub shows a pull request. The file tree on the left follows your scroll. Click a file to jump to its diff, or type in the filter to find it. A commit with hundreds of files still opens at once, because each diff loads when you scroll near it.
+Select a commit in **History** to read every changed file on one scrolling page. The file tree on the left tracks your scroll position and filters by path. Large commits stay responsive because each file diff loads as you scroll near it.
 
-To give the diffs the full width, hide the list of commits with the button next to the **History** tab, or drag its edge to the left. A rail of icons stays at the edge to bring it back. Hide the file tree with the tree button above the diffs. Wake remembers both choices.
+Branch and tag badges appear directly on commits, and you can toggle whitespace changes across the whole commit from the bar above the diffs. To give diffs more room, fold the commit sidebar into a narrow icon rail with `⌘\` or hide the file tree. Wake remembers both choices.
 
-![A Zustand commit with three files: the commit list, the file tree, and every diff on one page](docs/images/history.webp)
+![History view showing commits with branch and tag badges, a changed-files tree, and inline file diffs on one scrolling page](docs/images/history.webp)
 
-## Diffs that are easy to read
+## Diffs
 
-- Unified or side by side, with syntax colors for more than 40 languages.
-- The words that changed inside a line are marked, not only the line.
-- An edited line faces the line that it replaced, also when new lines came in between.
-- Code that moved is purple at both ends, with a link from one end to the other, also when it was re-indented.
-- Show more lines around a change, or the whole file. Use `n` and `p` to go to the next or previous change.
-- Images: compare them side by side, with a swipe, or as an onion skin.
+- Unified or side-by-side layouts with syntax highlighting for over 40 languages.
+- Changed words stand out inside edited lines, and paired edits align across additions.
+- Moved blocks show in purple at both ends with a jump link between them, even when re-indented.
+- Expand hidden context lines, show the full file, wrap long lines, or hide whitespace changes.
+- Compare changed images side by side, with a draggable swipe handle, or as an onion skin, with image dimensions and file sizes.
+- Inspect merge conflicts with jump controls and resolve them by keeping ours, keeping theirs, opening the file, or marking resolved.
 
-![A side-by-side diff with changed words marked and a function that moved, with the list folded to a rail of icons](docs/images/side-by-side.webp)
+![Side-by-side diff with word-level highlights, moved code link, partial line selection, and the gutter note button on hover](docs/images/side-by-side.webp)
 
-## Branches, pull and push
+## Branches, pull requests, and sync
 
-One menu switches, creates, renames, merges and deletes branches. One button fetches, pulls or pushes, and shows how many commits you are ahead or behind. If a pull stops on a conflict, Wake shows the conflict. You can keep one side, open the file, or mark it as resolved.
+The branch menu switches, creates, renames, merges, and deletes branches. Each branch row exposes an actions button (**...**) alongside right-click, and deleting a branch includes an optional checkbox to delete the remote branch too.
 
-When the branch already has an open pull request on GitHub, Wake puts it first: its number, its title, whether the checks pass and what the review says, and a button that opens it. This needs the [GitHub CLI](https://cli.github.com) (`gh`), signed in. Without it, Wake offers to create the pull request instead.
+The sync button fetches, pulls, pushes, or republishes a branch whose upstream was deleted, showing ahead and behind counts. When you have the [GitHub CLI](https://cli.github.com) (`gh`) signed in and the current branch has an open pull request, Wake shows a PR pill right beside the branch name with check status, and a full PR card on the clean working tree screen.
 
-![The branch menu under the current branch: a filter, the default branch, and the recent branches with the time of their last commit](docs/images/branches.webp)
+![Branch menu under the current branch with filter input, default branch, recent branches, and per-branch actions](docs/images/branches.webp)
 
-## Fits your Orca
+## Light and dark themes
 
-Wake takes its colors from your Orca theme, light or dark.
+Wake follows your active Orca theme with separate light and dark color palettes.
 
-![Wake in a light Orca theme](docs/images/light.webp)
+![Wake in Orca's light theme showing the folder tree, inline review note, partial line selection, and commit box](docs/images/light.webp)
+
+## Keyboard shortcuts
+
+| Shortcut    | Action                                                                  |
+| ----------- | ----------------------------------------------------------------------- |
+| `⌘⇧G`       | Open Wake in a full-size tab                                            |
+| `⌘⌥G`       | Show Wake in Orca's right sidebar                                       |
+| `⌘1` / `⌘2` | Switch between **Changes** and **History**                              |
+| `⌘B`        | Open or close the branch menu                                           |
+| `⌘\`        | Fold or expand the left sidebar                                         |
+| `⌘⇧N`       | Open or close the review notes drawer                                   |
+| `/`         | Focus the file or commit filter                                         |
+| `n` / `p`   | Jump to the next or previous change in the diff                         |
+| `⌘⏎`        | Commit from the message box, or save a review note                      |
+| `Esc`       | Close menus, cancel a note, close the drawer, or return to the terminal |
 
 ## Settings
 
-Open **Settings → Plugins → Wake** in Orca.
+Open **Settings > Plugins > Wake** in Orca.
 
-| Setting                             | What it does                                                                                                                      |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Fetch automatically every (minutes) | Keeps the ahead and behind counts current. `0` turns it off.                                                                      |
-| Coding agent                        | The agent that writes commit messages, and that **New agent** starts for review notes. **Automatic** uses the first one it finds. |
-| Model for commit messages           | A model for that agent, such as `haiku`. Empty uses the agent's default.                                                          |
-| Commit message instructions         | Your own rules, such as "Use Conventional Commits" or "Write in Portuguese".                                                      |
+| Setting                             | What it does                                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fetch automatically every (minutes) | Keeps ahead and behind counts current in the background. Set `0` to turn it off.                                                                |
+| Coding agent                        | Picks the CLI used to draft commit messages and start a **New agent** from review notes. **Automatic** uses the first installed agent it finds. |
+| Model for commit messages           | Passes `--model` to the agent (such as `haiku` or `gpt-5-mini`). Leave empty for the agent's default.                                           |
+| Commit message instructions         | Adds extra rules for drafted messages, such as "Use Conventional Commits" or "Write in Portuguese".                                             |
 
 ## Good to know
 
-- Wake works with workspaces on your computer. Workspaces on SSH hosts are not supported yet.
-- A plugin cannot show a password prompt. If a push needs your credentials, Wake offers to run the command in a terminal once.
-- Wake has no telemetry and makes no network requests of its own. Only `git` talks to your remotes, and `gh`, when you have it, to find the branch's pull request. The ✨ button sends the lines you kept to the coding agent that you chose, through its own CLI and account.
+- Wake supports local workspaces on your computer. Remote SSH workspaces are not supported yet.
+- Plugins cannot open interactive password prompts. When a push or pull needs credentials, Wake offers to run the command in an Orca terminal.
+- Wake collects no telemetry and sends no network requests of its own. Only `git` talks to your remotes, `gh` checks for an open pull request on GitHub remotes when installed, and the sparkle button sends your selected diff lines to the local coding agent CLI you chose.
 
 ## Contributing
 
