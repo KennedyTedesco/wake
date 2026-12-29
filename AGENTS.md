@@ -12,7 +12,7 @@ An Orca plugin: a GitHub Desktop style Git panel. Architecture and the diff engi
 ## Verify
 
 - `pnpm check` runs lint, typecheck, tests and build. Run it before every commit.
-- UI: `WAKE_REPO=<repo> pnpm preview`, then `http://localhost:5199/tab.html?tab` for the full-size tab. The preview runs the real worker; `scripts/browser-host.ts` stubs the host APIs it lacks.
+- UI: `WAKE_REPO=<repo> pnpm preview`, then `http://localhost:5199/tab.html?tab` for the full-size tab. The preview runs the real worker; `scripts/browser-host.ts` stubs the host APIs it lacks. `POST /__wake/emit` fires a host event at the worker.
 - In Orca: every file change in the plugin folder needs approval again:
   `fp=$(orca plugin dev reload . --json | jq -r '.error.data.approvalFingerprint // empty'); orca plugin dev reload . --approve $fp`
 
@@ -21,6 +21,9 @@ An Orca plugin: a GitHub Desktop style Git panel. Architecture and the diff engi
 - `terminal.sendText` refuses an empty `text`, also with `enter: true`. Send `'\r'` for Enter.
 - A selection carries a patch hash. The worker refuses a commit when the file changed after the selection.
 - Keep `publisher` out of `orca-plugin.json`: the directory takes it from the repository owner.
+- The development copy (`local.wake`) and an installed Wake cannot run together: they have the same keybindings, and Orca puts both in `errored`. Disable the installed one first (`orca plugin disable <key>`), and enable it again when you finish.
+- `orca plugin shot` needs a workspace open in Orca.
+- A checkpoint works on a copy of the index that keeps the time of the index. Do not drop the `utimes` call: git then misses a file that changed in the same second.
 
 ## Release
 
