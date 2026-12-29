@@ -9,6 +9,7 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   Rows3,
+  Undo2,
   WrapText
 } from 'lucide-react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
@@ -25,6 +26,7 @@ import { type NoteSource, notesFor, sourceKey, startDraft, useNotes } from '../s
 import {
   type Inclusion,
   openDialog,
+  promptDiscardFiles,
   run,
   setInclusion,
   toast,
@@ -148,6 +150,17 @@ function DiffHeader({
                 void run('workspace.openFile', { path }, { title: 'Could not open the file' })
             }
           ]
+        : []),
+      ...(source.kind === 'working'
+        ? [
+            { separator: true as const },
+            {
+              label: 'Discard file changes…',
+              icon: Undo2,
+              destructive: true,
+              onSelect: () => promptDiscardFiles([source.file])
+            }
+          ]
         : [])
     ])
 
@@ -172,6 +185,17 @@ function DiffHeader({
       >
         <MessageSquarePlus size={14} />
       </button>
+      {source.kind === 'working' ? (
+        <button
+          type="button"
+          className="icon-button diff-discard diff-ctl-secondary"
+          title="Discard file changes…"
+          aria-label="Discard file changes"
+          onClick={() => promptDiscardFiles([source.file])}
+        >
+          <Undo2 size={14} />
+        </button>
+      ) : null}
       {navigator ? (
         <div className="segmented" role="group" aria-label="Changes">
           <button

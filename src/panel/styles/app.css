@@ -613,9 +613,28 @@
   opacity: 1;
 }
 
+.row-discard {
+  display: none;
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+.row-discard:focus-visible {
+  display: inline-grid;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .file-row[data-excluded]:hover {
     opacity: 0.88;
+  }
+  .file-row:hover .row-discard,
+  .file-row:focus-within .row-discard {
+    display: inline-grid;
+  }
+  .icon-button.row-discard:not(:disabled):hover,
+  .icon-button.diff-discard:not(:disabled):hover {
+    color: var(--red);
+    background: color-mix(in oklch, var(--red) 13%, transparent);
   }
 }
 

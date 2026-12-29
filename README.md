@@ -47,7 +47,7 @@ Changed files appear in a filterable folder tree (or flat list) with checkboxes 
 
 - Click a line number in the diff to include or exclude that line. Drag or `Shift+click` to toggle a range, or toggle an entire hunk from its header.
 - Partial files show how many changed lines are included (such as `26/27`). Excluded lines stay in your working tree for the next commit.
-- Click **Discard** on a hunk header to revert that hunk alone without touching the rest of the file.
+- Discard changes in a single hunk, a file, a folder, all excluded files, or the entire working tree, always behind a confirmation prompt.
 - Use the sparkle button in the summary field to draft a commit message from the lines you kept. Wake runs the coding agent CLI you already have installed (Claude Code, Codex, Gemini CLI, or OpenCode).
 - Click **Undo** above the commit box to move the latest unpushed commit back into your working tree.
 - Stash all changes or pick **Stash with message...** from the changes menu.
@@ -97,18 +97,19 @@ Wake follows your active Orca theme with separate light and dark color palettes.
 
 ## Keyboard shortcuts
 
-| Shortcut    | Action                                                                  |
-| ----------- | ----------------------------------------------------------------------- |
-| `⌘⇧G`       | Open Wake in a full-size tab                                            |
-| `⌘⌥G`       | Show Wake in Orca's right sidebar                                       |
-| `⌘1` / `⌘2` | Switch between **Changes** and **History**                              |
-| `⌘B`        | Open or close the branch menu                                           |
-| `⌘\`        | Fold or expand the left sidebar                                         |
-| `⌘⇧N`       | Open or close the review notes drawer                                   |
-| `/`         | Focus the file or commit filter                                         |
-| `n` / `p`   | Jump to the next or previous change in the diff                         |
-| `⌘⏎`        | Commit from the message box, or save a review note                      |
-| `Esc`       | Close menus, cancel a note, close the drawer, or return to the terminal |
+| Shortcut       | Action                                                                  |
+| -------------- | ----------------------------------------------------------------------- |
+| `⌘⇧G`          | Open Wake in a full-size tab                                            |
+| `⌘⌥G`          | Show Wake in Orca's right sidebar                                       |
+| `⌘1` / `⌘2`    | Switch between **Changes** and **History**                              |
+| `⌘B`           | Open or close the branch menu                                           |
+| `⌘\`           | Fold or expand the left sidebar                                         |
+| `⌘⇧N`          | Open or close the review notes drawer                                   |
+| `/`            | Focus the file or commit filter                                         |
+| `n` / `p`      | Jump to the next or previous change in the diff                         |
+| `⌘⏎`           | Commit from the message box, or save a review note                      |
+| `Delete` / `⌫` | Discard changes in the focused file (asks to confirm)                   |
+| `Esc`          | Close menus, cancel a note, close the drawer, or return to the terminal |
 
 ## Settings
 

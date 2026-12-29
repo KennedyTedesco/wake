@@ -11,6 +11,7 @@ import type {
 } from '../../shared/model'
 import type { RequestInput, RequestName, RequestOutput } from '../../shared/protocol'
 import { operation, request, setActiveRepoRoot } from '../lib/bridge'
+import { splitPath } from '../lib/format'
 import { loadPrefs, PREFS_KEY, type Prefs, savePrefs } from '../lib/prefs'
 
 /** Which part of a changed file goes into the next commit. */
@@ -480,6 +481,41 @@ export function stopDrafting(): void {
 
 export function changedFile(path: string): ChangedFile | undefined {
   return readyRepo()?.files.find((file) => file.path === path)
+}
+
+export function promptDiscardFiles(files: ChangedFile[]): void {
+  if (files.length === 0) return
+  const many = files.length > 1
+  const only = files[0]
+  openDialog({
+    kind: 'confirm',
+    title: many
+      ? `Discard changes in ${files.length} files?`
+      : `Discard changes in ${only ? splitPath(only.path).name : 'file'}?`,
+    body: many
+      ? 'Every change in these files is lost, and new files are deleted. This cannot be undone.'
+      : only?.kind === 'untracked' || only?.kind === 'added'
+        ? 'This new file is deleted. This cannot be undone.'
+        : 'Its changes are lost and it goes back to the last commit. This cannot be undone.',
+    confirmLabel: 'Discard changes',
+    destructive: true,
+    onConfirm: async () => {
+      await run(
+        'changes.discard',
+        {
+          files: files.map(({ path, oldPath, kind }) => ({
+            path,
+            kind,
+            ...(oldPath ? { oldPath } : {})
+          }))
+        },
+        {
+          title: 'Could not discard the changes',
+          success: many ? `Discarded changes in ${files.length} files` : 'Changes discarded'
+        }
+      )
+    }
+  })
 }
 
 // ---------- sync ----------

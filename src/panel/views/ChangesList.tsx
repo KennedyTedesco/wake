@@ -26,6 +26,7 @@ import {
   focusChanges,
   type Inclusion,
   openDialog,
+  promptDiscardFiles,
   run,
   setAllIncluded,
   setInclusion,
@@ -47,40 +48,6 @@ function checkState(inclusion: Inclusion | undefined): CheckState {
   return inclusion.lines.length === 0 ? 'off' : 'mixed'
 }
 
-function discardFiles(files: ChangedFile[]) {
-  const many = files.length > 1
-  const only = files[0]
-  openDialog({
-    kind: 'confirm',
-    title: many
-      ? `Discard changes in ${files.length} files?`
-      : `Discard changes in ${only ? splitPath(only.path).name : 'file'}?`,
-    body: many
-      ? 'Every change in these files is lost, and new files are deleted. This cannot be undone.'
-      : only?.kind === 'untracked' || only?.kind === 'added'
-        ? 'This new file is deleted. This cannot be undone.'
-        : 'Its changes are lost and it goes back to the last commit. This cannot be undone.',
-    confirmLabel: 'Discard changes',
-    destructive: true,
-    onConfirm: async () => {
-      await run(
-        'changes.discard',
-        {
-          files: files.map(({ path, oldPath, kind }) => ({
-            path,
-            kind,
-            ...(oldPath ? { oldPath } : {})
-          }))
-        },
-        {
-          title: 'Could not discard the changes',
-          success: many ? `Discarded changes in ${files.length} files` : 'Changes discarded'
-        }
-      )
-    }
-  })
-}
-
 function fileMenu(file: ChangedFile, repo: RepoSnapshot): MenuItem[] {
   const { name } = splitPath(file.path)
   const dot = name.lastIndexOf('.')
@@ -96,7 +63,7 @@ function fileMenu(file: ChangedFile, repo: RepoSnapshot): MenuItem[] {
       label: 'Discard changes…',
       icon: Undo2,
       destructive: true,
-      onSelect: () => discardFiles([file])
+      onSelect: () => promptDiscardFiles([file])
     },
     ...(file.kind === 'untracked'
       ? [
@@ -173,6 +140,8 @@ export function ChangesList({ repo, narrow }: { repo: RepoSnapshot; narrow: bool
         )
     })
 
+  const excludedFiles = files.filter((file) => checkState(inclusions[file.path]) === 'off')
+
   const headerMenu = (element: HTMLElement) =>
     openMenuBelow(element, [
       {
@@ -189,12 +158,22 @@ export function ChangesList({ repo, narrow }: { repo: RepoSnapshot; narrow: bool
         onSelect: promptStash
       },
       { separator: true },
+      ...(excludedFiles.length > 0 && excludedFiles.length < files.length
+        ? [
+            {
+              label: `Discard excluded changes (${excludedFiles.length})…`,
+              icon: Undo2,
+              destructive: true,
+              onSelect: () => promptDiscardFiles(excludedFiles)
+            } as const
+          ]
+        : []),
       {
         label: 'Discard all changes…',
         icon: Trash2,
         destructive: true,
         disabled: files.length === 0,
-        onSelect: () => discardFiles(files)
+        onSelect: () => promptDiscardFiles(files)
       }
     ])
 
@@ -342,7 +321,7 @@ function folderMenu(
       label: `Discard changes in ${row.name}…`,
       icon: Undo2,
       destructive: true,
-      onSelect: () => discardFiles(row.files)
+      onSelect: () => promptDiscardFiles(row.files)
     },
     { separator: true },
     {
@@ -441,6 +420,19 @@ function FileRows({
         const on = checkState(inclusions[row.file.path]) === 'on'
         setInclusion(row.file.path, on ? { kind: 'none' } : { kind: 'all' })
       }
+    } else if (
+      (event.key === 'Delete' || event.key === 'Backspace') &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      event.target === event.currentTarget &&
+      focusedIndex >= 0
+    ) {
+      const row = rows[focusedIndex]
+      if (row?.kind === 'file') {
+        event.preventDefault()
+        promptDiscardFiles([row.file])
+      }
     }
   }
 
@@ -481,6 +473,18 @@ function FileRows({
                 />
                 {row.open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 <span className="folder-name">{row.name}</span>
+                <button
+                  type="button"
+                  className="icon-button row-discard"
+                  title={`Discard changes in ${row.name}…`}
+                  aria-label={`Discard changes in ${row.path}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    promptDiscardFiles(row.files)
+                  }}
+                >
+                  <Undo2 size={12} />
+                </button>
                 <span className="folder-count">{row.files.length}</span>
               </div>
             )
@@ -539,6 +543,18 @@ function FileRows({
                   {inc.lines.length}/{inc.total}
                 </span>
               ) : null}
+              <button
+                type="button"
+                className="icon-button row-discard"
+                title={`Discard changes in ${name}…`}
+                aria-label={`Discard changes in ${file.path}`}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  promptDiscardFiles([file])
+                }}
+              >
+                <Undo2 size={12} />
+              </button>
               <FileStatus kind={file.kind} />
             </>
           )
