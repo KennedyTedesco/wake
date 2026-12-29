@@ -2,13 +2,23 @@
 
 <h1 align="center">Wake</h1>
 
-<p align="center">A GitHub Desktop style Git panel for <a href="https://orca.dev">Orca</a>.</p>
+<p align="center">The Git panel for <a href="https://orca.dev">Orca</a>, made for work with coding agents.</p>
 
 <p align="center"><a href="https://github.com/KennedyTedesco/wake/actions/workflows/ci.yml"><img src="https://github.com/KennedyTedesco/wake/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
 
-When coding agents edit dozens of files in your workspace, you still need to read the diff, push back on mistakes, and commit clean chunks. Wake puts that workflow inside Orca so you can review changes, send line-pinned notes back to your agent, commit exact lines, and inspect history without switching apps.
+When coding agents edit dozens of files in your workspace, you still need to read the diff, push back on mistakes, and commit clean chunks. Wake puts that workflow inside Orca: review what each agent turn changed, send line-pinned notes back to your agent, commit exact lines, and inspect history without switching apps.
 
-![Wake open in an Orca tab beside terminal tabs, showing the file tree, partial line selection, moved code, and the commit box](docs/images/changes.webp)
+![Wake open in an Orca tab beside terminal tabs, showing the file tree, a partly included file, the diff with a checkbox on each hunk, and the commit box](docs/images/changes.webp)
+
+## What Wake does
+
+- **[Commit exact lines](#commit-exact-lines).** Pick files, hunks or single lines. Every discard has an undo.
+- **[Review an agent turn](#review-a-branch-or-an-agent-turn).** Wake saves a checkpoint when an agent starts to work. You see what the turn changed, and you can put files back.
+- **[Send review notes to your agent](#send-review-notes-to-your-agent).** Comment on lines as in a pull request, then send all notes as one prompt.
+- **[Read a commit like a pull request](#read-a-commit-like-a-pull-request).** Every changed file is on one page.
+- **[Rich diffs](#diffs).** Side by side or unified, with changed words, moved code, images and conflicts.
+- **[Branches and sync](#branches-pull-requests-and-sync).** Switch, create, merge, fetch, pull and push in one place.
+- **[Command palette](#command-palette).** Press `⌘K` and type what you want to do.
 
 ## Install
 
@@ -43,10 +53,10 @@ Because Orca opens editor tabs for files, Wake writes a tiny ignored file named 
 
 ## Commit exact lines
 
-Changed files appear in a filterable folder tree (or flat list) with checkboxes on every file and folder.
+Changed files appear in a filterable folder tree (or flat list) with a checkbox on every file and folder.
 
-- Click a line number in the diff to include or exclude that line. Drag or `Shift+click` to toggle a range, or toggle an entire hunk from its header.
-- Partial files show how many changed lines are included (such as `26/27`). Excluded lines stay in your working tree for the next commit.
+- Click a line number in the diff to include or exclude that line. Drag or `Shift+click` to toggle a range, or use the checkbox in a hunk header for the whole hunk.
+- A partly included file shows how many changed lines go into the commit (such as `10/11`). Excluded lines stay in your working tree for the next commit.
 - Discard changes in a single hunk, a file, a folder, all excluded files, or the entire working tree. Wake saves a checkpoint first, so every discard has an **Undo**. A discard of more than one file asks you to confirm.
 - Use **Write with AI** in the commit box to draft a commit message from the lines you kept. Wake runs the coding agent CLI you already have installed (Claude Code, Codex, Gemini CLI, or OpenCode).
 - Click **Undo** above the commit box to move the latest unpushed commit back into your working tree.
@@ -65,15 +75,17 @@ The **Review** tab compares your working tree with an earlier state, on one page
 
 Checkpoints stay in the repository's own Git data, behind the ref `refs/worktree/wake/checkpoints`. They do not change your index, your branches or your stashes, and a normal push does not send them.
 
+![The Review tab with three checkpoints of agent turns, and the files that changed after the selected one, with a Viewed mark and a Restore button](docs/images/review.webp)
+
 ## Send review notes to your agent
 
-Comment on an agent's changes the way you review a pull request. Select lines of code and click **Add a note**, hover a line and drag the **+** button down the gutter, or click the note button in the file header to note the whole file. Notes work on uncommitted changes, stashes, and commits in history.
+Comment on an agent's changes the way you review a pull request. Select lines of code and click **Add a note**, hover a line and drag the **+** button down the gutter, or click the note button in the file header to note the whole file. Notes work on uncommitted changes, comparisons in **Review**, stashes, and commits in history.
 
-Notes are saved per repository and collected in the notes drawer next to the **Changes**, **Review** and **History** tabs. Click any note in the drawer to jump back to its exact file and line.
+Notes are saved per repository and collected in the notes drawer, which opens from the button next to the tabs. Click any note in the drawer to jump back to its exact file and line.
 
 When you finish reviewing, choose a running agent in the workspace and click **Send**. Wake formats every note into one prompt with the file path, line numbers, diff excerpt (`+` and `-` lines), and your comment. Turn off **Submit at once** to paste the prompt without pressing Enter, start a **New agent**, or copy the formatted notes to your clipboard.
 
-![Review notes in Wake showing an inline note on lines 13 to 14, selected code with the floating Add a note button, and the notes drawer with running agents](docs/images/notes.webp)
+![Review notes in Wake showing an inline note on line 17 and the notes drawer with two notes and the running agents](docs/images/notes.webp)
 
 ## Read a commit like a pull request
 
@@ -81,7 +93,7 @@ Select a commit in **History** to read every changed file on one scrolling page.
 
 Branch and tag badges appear directly on commits, and you can toggle whitespace changes across the whole commit from the bar above the diffs. To give diffs more room, fold the commit sidebar into a narrow icon rail with `⌘\` or hide the file tree. Wake remembers both choices.
 
-![History view showing commits with branch and tag badges, a changed-files tree, and inline file diffs on one scrolling page](docs/images/history.webp)
+![History view showing commits with authors, branch and tag badges, a changed-files tree, and the diff of the selected commit](docs/images/history.webp)
 
 ## Diffs
 
@@ -92,25 +104,27 @@ Branch and tag badges appear directly on commits, and you can toggle whitespace 
 - Compare changed images side by side, with a draggable swipe handle, or as an onion skin, with image dimensions and file sizes.
 - Inspect merge conflicts with jump controls and resolve them by keeping ours, keeping theirs, opening the file, or marking resolved.
 
-![Side-by-side diff with word-level highlights, moved code link, partial line selection, and the gutter note button on hover](docs/images/side-by-side.webp)
+![Side-by-side diff with word-level highlights, an inline review note, and the lines that go into the commit marked in blue](docs/images/side-by-side.webp)
 
 ## Branches, pull requests, and sync
 
 The branch menu switches, creates, renames, merges, and deletes branches. Each branch row exposes an actions button (**...**) alongside right-click, and deleting a branch includes an optional checkbox to delete the remote branch too.
 
-The sync button fetches, pulls, pushes, or republishes a branch whose upstream was deleted, showing ahead and behind counts. When you have the [GitHub CLI](https://cli.github.com) (`gh`) signed in and the current branch has an open pull request, Wake shows a PR pill right beside the branch name with check status, and a full PR card on the clean working tree screen.
+The sync button fetches, pulls, pushes, publishes a new branch, or republishes a branch whose upstream was deleted, and it shows the ahead and behind counts. When you have the [GitHub CLI](https://cli.github.com) (`gh`) signed in and the current branch has an open pull request, Wake shows a PR pill right beside the branch name with check status, and a full PR card on the clean working tree screen.
 
-![Branch menu under the current branch with filter input, default branch, recent branches, and per-branch actions](docs/images/branches.webp)
+![Branch menu under the current branch with a filter input, the default branch, other branches and remote branches](docs/images/branches.webp)
 
 ## Command palette
 
-Press `⌘K` to run any Wake command by name: commit, switch branch, fetch, pull, push, stash, save a checkpoint, review the last agent turn, change the diff layout, and more. Type a file name to open a changed file.
+Press `⌘K` to run any Wake command by name: commit, switch branch, fetch, pull, push, stash, save a checkpoint, review the last agent turn, change the diff layout, and more. Type a file name to open a changed file. A command that cannot run now stays in the list and says why.
+
+![The command palette over the diff, with commands in groups and their keyboard shortcuts](docs/images/palette.webp)
 
 ## Light and dark themes
 
 Wake follows your active Orca theme with separate light and dark color palettes.
 
-![Wake in Orca's light theme showing the folder tree, inline review note, partial line selection, and commit box](docs/images/light.webp)
+![Wake in a light theme showing the folder tree, an inline review note, the diff and the commit box](docs/images/light.webp)
 
 ## Keyboard shortcuts
 
@@ -118,8 +132,8 @@ Wake follows your active Orca theme with separate light and dark color palettes.
 | ------------------ | ----------------------------------------------------------------------- |
 | `⌘⇧G`              | Open Wake in a full-size tab                                            |
 | `⌘⌥G`              | Show Wake in Orca's right sidebar                                       |
-| `⌘1` / `⌘2` / `⌘3` | Switch between **Changes**, **Review** and **History**                  |
 | `⌘K`               | Open the command palette                                                |
+| `⌘1` / `⌘2` / `⌘3` | Switch between **Changes**, **Review** and **History**                  |
 | `⌘B`               | Open or close the branch menu                                           |
 | `⌘\`               | Fold or expand the left sidebar                                         |
 | `⌘⇧N`              | Open or close the review notes drawer                                   |

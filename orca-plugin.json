@@ -5,7 +5,7 @@
   "id": "wake",
   "name": "Wake",
   "version": "0.4.0",
-  "description": "A Git panel that works like GitHub Desktop: commit exactly the lines you want, send review notes to your agent, read each commit like a pull request, and switch, pull and push without leaving Orca.",
+  "description": "A Git panel made for work with coding agents: review what each agent turn changed, send review notes to your agent, commit exactly the lines you want, read each commit like a pull request, and switch, pull and push without leaving Orca.",
   "license": "MIT",
   "author": {
     "name": "Kennedy Tedesco",
@@ -113,32 +113,37 @@
   ],
   "cover": {
     "path": "docs/images/changes.webp",
-    "alt": "Wake open in an Orca tab beside terminal tabs, showing the file tree, partial line selection, moved code, and the commit box"
+    "alt": "Wake open in an Orca tab beside terminal tabs, showing the file tree, a partly included file, the diff with a checkbox on each hunk, and the commit box"
   },
   "screenshots": [
     {
+      "path": "docs/images/review.webp",
+      "alt": "The Review tab with three checkpoints of agent turns, and the files that changed after the selected one, with a Viewed mark and a Restore button",
+      "caption": "Review what each agent turn changed"
+    },
+    {
       "path": "docs/images/notes.webp",
-      "alt": "Review notes in Wake showing an inline note on lines 13 to 14, selected code with the floating Add a note button, and the notes drawer with running agents",
+      "alt": "Review notes in Wake showing an inline note on line 17 and the notes drawer with two notes and the running agents",
       "caption": "Send review notes to your agent"
     },
     {
       "path": "docs/images/history.webp",
-      "alt": "History view showing commits with branch and tag badges, a changed-files tree, and inline file diffs on one scrolling page",
+      "alt": "History view showing commits with authors, branch and tag badges, a changed-files tree, and the diff of the selected commit",
       "caption": "Read a commit like a pull request"
     },
     {
       "path": "docs/images/side-by-side.webp",
-      "alt": "Side-by-side diff with word-level highlights, moved code link, partial line selection, and the gutter note button on hover",
-      "caption": "Side by side, with moved code marked"
+      "alt": "Side-by-side diff with word-level highlights, an inline review note, and the lines that go into the commit marked in blue",
+      "caption": "Side by side, with changed words marked"
     },
     {
-      "path": "docs/images/branches.webp",
-      "alt": "Branch menu under the current branch with filter input, default branch, recent branches, and per-branch actions",
-      "caption": "Branches, pull and push in one place"
+      "path": "docs/images/palette.webp",
+      "alt": "The command palette over the diff, with commands in groups and their keyboard shortcuts",
+      "caption": "Every command behind one shortcut"
     },
     {
       "path": "docs/images/light.webp",
-      "alt": "Wake in Orca's light theme showing the folder tree, inline review note, partial line selection, and commit box",
+      "alt": "Wake in a light theme showing the folder tree, an inline review note, the diff and the commit box",
       "caption": "Follows your Orca theme",
       "theme": "light"
     }
