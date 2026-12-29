@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
@@ -31,6 +31,26 @@ function dirtyRepo() {
 }
 
 describe('checkpoint.create', () => {
+  it('saves a file that changed in the same second as the index, with the same size', async () => {
+    const repo = make()
+    // Without ctime, size and mtime are all that git's stat check has: the test controls both.
+    repo.git('config', 'core.trustctime', 'false')
+    const then = new Date(Date.now() - 60_000)
+    const file = join(repo.root, 'a.txt')
+    repo.write('a.txt', 'one\n')
+    utimesSync(file, then, then)
+    repo.commitAll('init')
+    // The index is as old as the file, so git cannot trust the file's stat data.
+    utimesSync(join(repo.root, '.git', 'index'), then, then)
+    repo.write('a.txt', 'two\n')
+    utimesSync(file, then, then)
+    const ctx = await contextOf(repo)
+
+    const checkpoint = await createCheckpoint(ctx, { kind: 'manual', label: 'Saved by you' })
+
+    expect(repo.git('show', `${checkpoint.id}:a.txt`)).toBe('two\n')
+  })
+
   it('saves tracked and untracked files without touching the index or the status', async () => {
     const repo = dirtyRepo()
     const ctx = await contextOf(repo)

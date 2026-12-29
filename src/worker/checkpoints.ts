@@ -2,7 +2,7 @@
 // discard can be undone. A checkpoint is a commit behind one private ref with a reflog, the way
 // `refs/stash` works: git keeps the old ones for `gc.reflogExpireUnreachable` (30 days).
 import { randomUUID } from 'node:crypto'
-import { copyFile, lstat, rm } from 'node:fs/promises'
+import { copyFile, lstat, rm, stat, utimes } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Checkpoint, CheckpointKind } from '../shared/model'
 import type { RequestInput, RequestOutput } from '../shared/protocol'
@@ -60,8 +60,7 @@ export async function captureWorkingTree<T>(
   const index = join(ctx.gitDir, `wake-index-${randomUUID()}`)
   const env = { GIT_INDEX_FILE: index }
   try {
-    // The copy carries git's stat cache, so only files that changed are hashed again.
-    await copyFile(join(ctx.gitDir, 'index'), index).catch(() => {})
+    await copyIndex(join(ctx.gitDir, 'index'), index)
     await ctx.git.read(['add', '-u'], { env })
     const untracked = (
       await ctx.git.read(['ls-files', '--others', '--exclude-standard', '-z'], { env })
@@ -84,6 +83,19 @@ export async function captureWorkingTree<T>(
     await rm(index, { force: true })
     await rm(`${index}.lock`, { force: true })
   }
+}
+
+/**
+ * Copies git's index with its stat cache, so only files that changed are hashed again.
+ * The copy keeps the time of the index: git trusts a file's stat data only when the file is older
+ * than the index, so a newer copy would hide a change made in the same second as the last write.
+ */
+async function copyIndex(from: string, to: string): Promise<void> {
+  const written = await stat(from).catch(() => null)
+  // A repository without an index has nothing staged: git starts from an empty one.
+  if (!written) return
+  await copyFile(from, to)
+  await utimes(to, written.atime, written.mtime)
 }
 
 /**
