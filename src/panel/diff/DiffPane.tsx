@@ -21,11 +21,11 @@ import {
 } from '../../shared/diff/parse'
 import type { FileDiff } from '../../shared/model'
 import { copyText } from '../lib/clipboard'
-import { formatBytes, plural, splitPath } from '../lib/format'
+import { formatBytes, splitPath } from '../lib/format'
 import { type NoteSource, notesFor, sourceKey, startDraft, useNotes } from '../state/notes'
 import {
+  discardLines,
   type Inclusion,
-  openDialog,
   promptDiscardFiles,
   run,
   setInclusion,
@@ -39,7 +39,14 @@ import { ConflictView } from './ConflictView'
 import { ImageDiff } from './ImageDiff'
 import { NoteCard, NoteComposer } from './NoteRows'
 import { type DiffNavigator, type DiffReview, type LineSelection, TextDiff } from './TextDiff'
-import { type DiffSource, sourceOldPath, sourcePath, useDiff, useHighlights } from './useDiff'
+import {
+  type DiffSource,
+  sourceOldPath,
+  sourcePath,
+  sourceRevision,
+  useDiff,
+  useHighlights
+} from './useDiff'
 
 type Props = {
   source: DiffSource
@@ -52,7 +59,7 @@ type Props = {
 export function DiffPane({ source, selectable, leading }: Props) {
   const revision = useStore((state) => (source.kind === 'working' ? state.revision : 0))
   const prefs = useStore((state) => state.prefs)
-  const load = useDiff(source, revision, prefs.ignoreWhitespace)
+  const load = useDiff(source, sourceRevision(source, revision), prefs.ignoreWhitespace)
   const path = sourcePath(source)
   const diff = load.status === 'ready' ? load.diff : null
   const patch = useMemo(() => (diff?.kind === 'text' ? parsePatch(diff.patch) : null), [diff])
@@ -338,11 +345,16 @@ export function DiffContent(props: {
 }
 
 function sourceIdentity(source: DiffSource): string {
-  return source.kind === 'commit'
-    ? `c:${source.sha}`
-    : source.kind === 'stash'
-      ? `s:${source.sha ?? source.index}`
-      : 'w'
+  switch (source.kind) {
+    case 'working':
+      return 'w'
+    case 'commit':
+      return `c:${source.sha}`
+    case 'stash':
+      return `s:${source.sha ?? source.index}`
+    case 'range':
+      return `r:${source.base}`
+  }
 }
 
 export function noteSourceOf(source: DiffSource): NoteSource {
@@ -353,6 +365,8 @@ export function noteSourceOf(source: DiffSource): NoteSource {
       return { kind: 'commit', sha: source.sha, shortSha: source.sha.slice(0, 7) }
     case 'stash':
       return { kind: 'stash', index: source.index, ...(source.sha ? { sha: source.sha } : {}) }
+    case 'range':
+      return { kind: 'range', base: source.base, of: source.of, label: source.label }
   }
 }
 
@@ -405,21 +419,7 @@ function DiffBody({
 
   const onDiscardHunk = useCallback(
     (ordinals: number[]) => {
-      if (!workingFile || ordinals.length === 0) return
-      openDialog({
-        kind: 'confirm',
-        title: `Discard ${plural(ordinals.length, 'changed line')}?`,
-        body: `Reverts this hunk in ${splitPath(workingFile.path).name} back to HEAD. This cannot be undone.`,
-        confirmLabel: 'Discard hunk',
-        destructive: true,
-        onConfirm: async () => {
-          await run(
-            'changes.discardLines',
-            { file: workingFile, hash: diffHash, lines: ordinals },
-            { title: 'Could not discard the hunk', success: 'Hunk discarded' }
-          )
-        }
-      })
+      if (workingFile && ordinals.length > 0) void discardLines(workingFile, diffHash, ordinals)
     },
     [workingFile, diffHash]
   )

@@ -28,6 +28,8 @@ const MUTATING_REQUESTS: Partial<Record<RequestName, true>> = {
   'changes.discard': true,
   'changes.discardLines': true,
   'changes.ignore': true,
+  'checkpoint.create': true,
+  'checkpoint.restore': true,
   'branch.checkout': true,
   'branch.create': true,
   'branch.rename': true,

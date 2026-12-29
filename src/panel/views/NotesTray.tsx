@@ -30,7 +30,15 @@ import {
   updateNote,
   useNotes
 } from '../state/notes'
-import { focusChanges, selectCommit, setTab, showFailure, toast, useStore } from '../state/store'
+import {
+  focusChanges,
+  selectCommit,
+  setReviewBase,
+  setTab,
+  showFailure,
+  toast,
+  useStore
+} from '../state/store'
 import { PathLabel } from '../ui/PathLabel'
 
 /** Next to the Changes and History tabs: opens the review notes drawer. */
@@ -90,6 +98,8 @@ function sourceLabel(source: NoteSource): string {
       return `Commit ${source.shortSha}`
     case 'stash':
       return `Stash ${source.index}`
+    case 'range':
+      return `Since ${source.label}`
   }
 }
 
@@ -118,6 +128,17 @@ function goTo(note: ReviewNote, dock: boolean): void {
     requestNoteJump(note)
     setTab('changes')
     focusChanges({ kind: 'stash', index: note.source.index }, true)
+    if (!dock) setTrayOpen(false)
+    return
+  }
+  if (note.source.kind === 'range') {
+    requestNoteJump(note)
+    setTab('review')
+    setReviewBase(
+      note.source.of === 'checkpoint'
+        ? { kind: 'checkpoint', id: note.source.base }
+        : { kind: 'branch' }
+    )
     if (!dock) setTrayOpen(false)
     return
   }

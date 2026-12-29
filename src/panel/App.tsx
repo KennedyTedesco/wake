@@ -3,6 +3,7 @@ import {
   FileDiff,
   FolderX,
   GitBranch,
+  GitCompareArrows,
   History,
   MessageSquareText,
   PanelLeftClose,
@@ -36,6 +37,7 @@ import {
   updatePrefs,
   useStore
 } from './state/store'
+import { openViewed } from './state/viewed'
 import { DialogHost } from './ui/DialogHost'
 import { closeMenu, isMenuOpen, MenuHost } from './ui/Menu'
 import { Toasts } from './ui/Toasts'
@@ -44,6 +46,8 @@ import { ChangesList } from './views/ChangesList'
 import { CommitView } from './views/CommitView'
 import { HistoryList } from './views/HistoryList'
 import { NotesButton, NotesTray } from './views/NotesTray'
+import { ReviewDetail } from './views/ReviewDetail'
+import { ReviewList } from './views/ReviewList'
 import { Toolbar } from './views/Toolbar'
 
 // Below this width the list and the diff take turns instead of sitting side by side.
@@ -75,6 +79,7 @@ export function App() {
   useEffect(() => {
     if (repoState?.kind === 'ready') openNotes(repoState.repo.root)
     else if (repoState !== null) closeNotes()
+    if (repoState !== null) openViewed(repoState.kind === 'ready' ? repoState.repo.root : null)
   }, [repoState])
 
   // Allow Escape to return to the terminal in full-size tab even when no repo is open.
@@ -143,6 +148,12 @@ export function App() {
     </>
   )
 }
+
+const TABS: readonly { id: Tab; label: string; icon: typeof History }[] = [
+  { id: 'changes', label: 'Changes', icon: FileDiff },
+  { id: 'review', label: 'Review', icon: GitCompareArrows },
+  { id: 'history', label: 'History', icon: History }
+]
 
 function Notice({ icon, title, body }: { icon: React.ReactNode; title: string; body: string }) {
   return (
@@ -231,14 +242,10 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
 
       const mod = IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (mod && !event.altKey && !event.shiftKey) {
-        if (event.key === '1') {
+        const numbered = TABS[Number(event.key) - 1]
+        if (numbered) {
           event.preventDefault()
-          setTab('changes')
-          return
-        }
-        if (event.key === '2') {
-          event.preventDefault()
-          setTab('history')
+          setTab(numbered.id)
           return
         }
         if (event.key.toLowerCase() === 'b') {
@@ -303,47 +310,37 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
                 role="tablist"
                 aria-label="Repository views"
                 onKeyDown={(event) => {
-                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                    event.preventDefault()
-                    const next = tab === 'changes' ? 'history' : 'changes'
-                    setTab(next)
-                    document
-                      .getElementById(next === 'changes' ? 'tab-changes' : 'tab-history')
-                      ?.focus()
-                  }
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+                  event.preventDefault()
+                  const step = event.key === 'ArrowRight' ? 1 : -1
+                  const index = TABS.findIndex((item) => item.id === tab)
+                  const next = TABS[(index + step + TABS.length) % TABS.length]
+                  if (!next) return
+                  setTab(next.id)
+                  document.getElementById(`tab-${next.id}`)?.focus()
                 }}
               >
-                <button
-                  type="button"
-                  id="tab-changes"
-                  role="tab"
-                  className="tab"
-                  aria-selected={tab === 'changes'}
-                  aria-controls="panel-changes"
-                  tabIndex={tab === 'changes' ? 0 : -1}
-                  title={`Changes (${modShortcut('⌘1', 'Ctrl+1')})`}
-                  onClick={() => setTab('changes')}
-                >
-                  Changes
-                  {repo.files.length > 0 ? (
-                    <span className="count" data-tone={conflicted ? 'warning' : undefined}>
-                      {repo.files.length}
-                    </span>
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  id="tab-history"
-                  role="tab"
-                  className="tab"
-                  aria-selected={tab === 'history'}
-                  aria-controls="panel-history"
-                  tabIndex={tab === 'history' ? 0 : -1}
-                  title={`History (${modShortcut('⌘2', 'Ctrl+2')})`}
-                  onClick={() => setTab('history')}
-                >
-                  History
-                </button>
+                {TABS.map((item, index) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    id={`tab-${item.id}`}
+                    role="tab"
+                    className="tab"
+                    aria-selected={tab === item.id}
+                    aria-controls={`panel-${item.id}`}
+                    tabIndex={tab === item.id ? 0 : -1}
+                    title={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
+                    onClick={() => setTab(item.id)}
+                  >
+                    <span className="tab-label">{item.label}</span>
+                    {item.id === 'changes' && repo.files.length > 0 ? (
+                      <span className="count" data-tone={conflicted ? 'warning' : undefined}>
+                        {repo.files.length}
+                      </span>
+                    ) : null}
+                  </button>
+                ))}
               </div>
               <NotesButton />
               {wide ? (
@@ -359,13 +356,15 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
               ) : null}
             </div>
             <div
-              id={tab === 'changes' ? 'panel-changes' : 'panel-history'}
+              id={`panel-${tab}`}
               role="tabpanel"
-              aria-labelledby={tab === 'changes' ? 'tab-changes' : 'tab-history'}
+              aria-labelledby={`tab-${tab}`}
               className="tab-panel"
             >
               {tab === 'changes' ? (
                 <ChangesList repo={repo} narrow={!wide} />
+              ) : tab === 'review' ? (
+                <ReviewList repo={repo} narrow={!wide} />
               ) : (
                 <HistoryList repo={repo} />
               )}
@@ -376,6 +375,8 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
         <section className="detail">
           {tab === 'changes' ? (
             <ChangesDetail repo={repo} leading={back} />
+          ) : tab === 'review' ? (
+            <ReviewDetail repo={repo} leading={back} />
           ) : (
             <CommitView repo={repo} leading={back} />
           )}
@@ -461,31 +462,24 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
       >
         <PanelLeftOpen size={16} />
       </button>
-      <button
-        type="button"
-        className="rail-button"
-        aria-current={tab === 'changes' || undefined}
-        title={`Changes (${modShortcut('⌘1', 'Ctrl+1')})`}
-        aria-label={`Changes, ${changes} files`}
-        onClick={() => open('changes')}
-      >
-        <FileDiff size={16} />
-        {changes > 0 ? (
-          <span className="rail-badge" data-tone={conflicted ? 'warning' : undefined}>
-            {changes}
-          </span>
-        ) : null}
-      </button>
-      <button
-        type="button"
-        className="rail-button"
-        aria-current={tab === 'history' || undefined}
-        title={`History (${modShortcut('⌘2', 'Ctrl+2')})`}
-        aria-label="History"
-        onClick={() => open('history')}
-      >
-        <History size={16} />
-      </button>
+      {TABS.map((item, index) => (
+        <button
+          key={item.id}
+          type="button"
+          className="rail-button"
+          aria-current={tab === item.id || undefined}
+          title={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
+          aria-label={item.id === 'changes' ? `Changes, ${changes} files` : item.label}
+          onClick={() => open(item.id)}
+        >
+          <item.icon size={16} />
+          {item.id === 'changes' && changes > 0 ? (
+            <span className="rail-badge" data-tone={conflicted ? 'warning' : undefined}>
+              {changes}
+            </span>
+          ) : null}
+        </button>
+      ))}
       <button
         type="button"
         className="rail-button"

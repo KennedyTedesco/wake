@@ -8,6 +8,18 @@ export type DiffSource =
   | { kind: 'working'; file: ChangedFile }
   | { kind: 'commit'; sha: string; file: Pick<ChangedFile, 'path' | 'oldPath'> }
   | { kind: 'stash'; index: number; sha?: string; path: string; oldPath?: string }
+  /** A file of a comparison: `base` against the working tree that `target` holds. */
+  | {
+      kind: 'range'
+      base: string
+      target: string
+      /** The blob the file became. The diff loads again only when it changes. */
+      blob: string | null
+      /** What the base is, for the notes written on this diff. */
+      of: 'branch' | 'checkpoint'
+      label: string
+      file: Pick<ChangedFile, 'path' | 'oldPath'>
+    }
 
 export type DiffLoad =
   | { status: 'loading' }
@@ -31,6 +43,8 @@ function sourceKey(repoRoot: string, source: DiffSource, ignoreWhitespace: boole
       return `${repoRoot}\0c:${ws}:${source.sha}:${source.file.path}`
     case 'stash':
       return `${repoRoot}\0s:${ws}:${source.sha ?? source.index}:${source.oldPath ?? ''}:${source.path}`
+    case 'range':
+      return `${repoRoot}\0r:${ws}:${source.base}:${source.file.oldPath ?? ''}:${source.file.path}`
   }
 }
 
@@ -47,14 +61,31 @@ function fetchDiff(source: DiffSource, ignoreWhitespace: boolean): Promise<FileD
         ...(source.oldPath ? { oldPath: source.oldPath } : {}),
         ignoreWhitespace
       })
+    case 'range':
+      return request('diff.range', {
+        base: source.base,
+        target: source.target,
+        file: source.file,
+        ignoreWhitespace
+      })
   }
+}
+
+/** What makes a diff load again while its source stays the same. */
+export function sourceRevision(source: DiffSource, workingRevision: number): number | string {
+  if (source.kind === 'working') return workingRevision
+  return source.kind === 'range' ? (source.blob ?? 'deleted') : 0
 }
 
 /**
  * Loads a file's diff. `revision` reloads it when the working tree changed; the previous diff
  * stays on screen while the new one loads, so the view never flashes.
  */
-export function useDiff(source: DiffSource, revision: number, ignoreWhitespace: boolean): DiffLoad {
+export function useDiff(
+  source: DiffSource,
+  revision: number | string,
+  ignoreWhitespace: boolean
+): DiffLoad {
   const repoRoot = useStore((state) =>
     state.repoState?.kind === 'ready' ? state.repoState.repo.root : ''
   )

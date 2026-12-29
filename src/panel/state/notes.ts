@@ -9,6 +9,8 @@ export type NoteSource =
   | { kind: 'working' }
   | { kind: 'commit'; sha: string; shortSha: string }
   | { kind: 'stash'; index: number; sha?: string }
+  /** A comparison of the Review tab: `base` against the working tree. */
+  | { kind: 'range'; base: string; of: 'branch' | 'checkpoint'; label: string }
 
 export type LineAnchor = {
   kind: 'lines'
@@ -158,6 +160,8 @@ export function sourceKey(source: NoteSource): string {
       return `commit:${source.sha}`
     case 'stash':
       return source.sha ? `stash:${source.sha}` : `stash:${source.index}`
+    case 'range':
+      return `range:${source.base}`
   }
 }
 

@@ -31,22 +31,32 @@ import {
 import { parsePatch } from '../../shared/diff/parse'
 import type { ChangedFile, CommitFile } from '../../shared/model'
 import { DiffContent, noteSourceOf } from '../diff/DiffPane'
-import { type DiffSource, useDiff } from '../diff/useDiff'
+import { type DiffSource, sourceRevision, useDiff } from '../diff/useDiff'
 import { copyText } from '../lib/clipboard'
 import { buildTree, filterFiles, type TreeNode, treeOrder } from '../lib/fileTree'
 import { plural } from '../lib/format'
 import { clearNoteJump, sourceKey, startDraft, useNotes } from '../state/notes'
 import { toast, updatePrefs, useStore } from '../state/store'
+import { Checkbox } from '../ui/Checkbox'
 import { FileStatus } from '../ui/FileStatus'
 import { PathLabel } from '../ui/PathLabel'
 
 type File = ChangedFile | CommitFile
+
+/** The files the person marked as viewed: a viewed file folds away, as on GitHub. */
+export type ViewedFiles = {
+  paths: ReadonlySet<string>
+  set: (path: string, viewed: boolean) => void
+}
 
 type Props = {
   files: File[]
   sourceFor: (file: ChangedFile) => DiffSource
   /** Scrolls with the diffs above them, such as the commit message. */
   header: ReactNode
+  viewed?: ViewedFiles
+  /** More buttons in the header of each file. */
+  fileActions?: (file: File) => ReactNode
 }
 
 // A file this large waits for a click, as on GitHub: drawing it would stall the page.
@@ -60,7 +70,7 @@ const statsOf = (file: File) =>
     ? { additions: file.additions, deletions: file.deletions }
     : null
 
-export function MultiFileDiff({ files, sourceFor, header }: Props) {
+export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }: Props) {
   const prefs = useStore((state) => state.prefs)
   const jumpTarget = useNotes((state) => state.jumpTarget)
   const [filter, setFilter] = useState('')
@@ -171,7 +181,23 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
     })
   }, [])
 
+  // A file folds when it becomes viewed, and opens again when a change takes the mark away.
+  const viewedPaths = viewed?.paths
+  const knownViewed = useRef<ReadonlySet<string>>(new Set())
+  useEffect(() => {
+    if (!viewedPaths) return
+    const previous = knownViewed.current
+    knownViewed.current = viewedPaths
+    setCollapsed((current) => {
+      const next = new Set(current)
+      for (const path of viewedPaths) if (!previous.has(path)) next.add(path)
+      for (const path of previous) if (!viewedPaths.has(path)) next.delete(path)
+      return next
+    })
+  }, [viewedPaths])
+
   const allCollapsed = ordered.length > 0 && ordered.every((file) => collapsed.has(file.path))
+  const viewedCount = viewedPaths ? files.filter((file) => viewedPaths.has(file.path)).length : 0
 
   return (
     <div
@@ -208,6 +234,7 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             nodes={tree}
             depth={0}
             active={active}
+            viewed={viewedPaths}
             closed={closedDirs}
             onToggleDir={(path) =>
               setClosedDirs((current) => {
@@ -254,6 +281,11 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             <span className="diff-stats">
               {totals.additions > 0 ? <span className="stat-add">+{totals.additions}</span> : null}
               {totals.deletions > 0 ? <span className="stat-del">−{totals.deletions}</span> : null}
+            </span>
+          ) : null}
+          {viewedPaths && files.length > 0 ? (
+            <span className="files-viewed" data-done={viewedCount === files.length || undefined}>
+              {viewedCount} of {files.length} viewed
             </span>
           ) : null}
           <span className="files-bar-spacer" />
@@ -331,6 +363,8 @@ export function MultiFileDiff({ files, sourceFor, header }: Props) {
             onToggle={toggleFile}
             register={register}
             root={scroller}
+            viewed={viewed}
+            actions={fileActions?.(file)}
           />
         ))}
         {files.length === 0 ? <p className="empty-hint">No file changes.</p> : null}
@@ -361,6 +395,7 @@ function TreeRows({
   nodes,
   depth,
   active,
+  viewed,
   closed,
   onToggleDir,
   onSelect
@@ -368,6 +403,7 @@ function TreeRows({
   nodes: TreeNode<File>[]
   depth: number
   active: string | null
+  viewed: ReadonlySet<string> | undefined
   closed: ReadonlySet<string>
   onToggleDir: (path: string) => void
   onSelect: (path: string) => void
@@ -398,6 +434,7 @@ function TreeRows({
                 nodes={node.children}
                 depth={depth + 1}
                 active={active}
+                viewed={viewed}
                 closed={closed}
                 onToggleDir={onToggleDir}
                 onSelect={onSelect}
@@ -415,6 +452,7 @@ function TreeRows({
         aria-selected={node.file.path === active}
         key={`f:${node.file.path}`}
         className="tree-row tree-file"
+        data-viewed={viewed?.has(node.file.path) || undefined}
         style={{ paddingInlineStart: `${8 + depth * 12 + 18}px` }}
         title={node.file.oldPath ? `${node.file.oldPath} → ${node.file.path}` : node.file.path}
         onClick={() => onSelect(node.file.path)}
@@ -441,7 +479,9 @@ function FileSection({
   forceLoad,
   onToggle,
   register,
-  root
+  root,
+  viewed,
+  actions
 }: {
   file: File
   source: DiffSource
@@ -450,6 +490,8 @@ function FileSection({
   onToggle: (path: string) => void
   register: (path: string, element: HTMLElement | null) => void
   root: React.RefObject<HTMLDivElement | null>
+  viewed: ViewedFiles | undefined
+  actions: ReactNode
 }) {
   const ref = useRef<HTMLElement>(null)
   const [near, setNear] = useState(forceLoad)
@@ -527,7 +569,18 @@ function FileSection({
         >
           <MessageSquarePlus size={13} />
         </button>
+        {actions}
         <FileStatus kind={file.kind} />
+        {viewed ? (
+          <span className="viewed-toggle" data-on={viewed.paths.has(file.path) || undefined}>
+            <Checkbox
+              state={viewed.paths.has(file.path) ? 'on' : 'off'}
+              label={viewed.paths.has(file.path) ? 'Mark as not viewed' : 'Mark as viewed'}
+              onChange={(next) => viewed.set(file.path, next)}
+            />
+            <span aria-hidden>Viewed</span>
+          </span>
+        ) : null}
       </header>
       {collapsed ? null : near && (!large || forced) ? (
         <SectionBody source={source} />
@@ -547,7 +600,7 @@ function FileSection({
 
 function SectionBody({ source }: { source: DiffSource }) {
   const ignoreWhitespace = useStore((state) => state.prefs.ignoreWhitespace)
-  const load = useDiff(source, 0, ignoreWhitespace)
+  const load = useDiff(source, sourceRevision(source, 0), ignoreWhitespace)
   const diff = load.status === 'ready' ? load.diff : null
   const patch = useMemo(() => (diff?.kind === 'text' ? parsePatch(diff.patch) : null), [diff])
   if (load.status === 'loading') {

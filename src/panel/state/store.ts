@@ -1,8 +1,10 @@
 import { create } from 'zustand'
 import type {
   ChangedFile,
+  Checkpoint,
   Commit,
   CommitDetails,
+  CompareResult,
   FileSelection,
   OpResult,
   RepoSnapshot,
@@ -20,7 +22,20 @@ export type Inclusion =
   | { kind: 'none' }
   | { kind: 'lines'; hash: string; lines: number[]; total: number }
 
-export type Tab = 'changes' | 'history'
+export type Tab = 'changes' | 'review' | 'history'
+
+/** What the Review tab compares the working tree with. */
+export type ReviewBase = { kind: 'branch' } | { kind: 'checkpoint'; id: string }
+
+type ReviewState = {
+  base: ReviewBase
+  /** Null until the first load. */
+  checkpoints: Checkpoint[] | null
+  /** The comparison for `base`, kept while a newer one loads. */
+  result: CompareResult | null
+  loading: boolean
+  error: string | null
+}
 
 /** What the detail pane shows in the Changes tab. */
 export type ChangesFocus = { kind: 'file'; path: string } | { kind: 'stash'; index: number } | null
@@ -88,6 +103,7 @@ export type State = {
   drafting: boolean
   sync: SyncState
   history: HistoryState
+  review: ReviewState
   prefs: Prefs
   dialog: Dialog | null
   toasts: Toast[]
@@ -108,6 +124,14 @@ const initialHistory: HistoryState = {
   detailsError: null
 }
 
+const initialReview: ReviewState = {
+  base: { kind: 'branch' },
+  checkpoints: null,
+  result: null,
+  loading: false,
+  error: null
+}
+
 export const useStore = create<State>(() => ({
   repoState: null,
   repoError: null,
@@ -121,6 +145,7 @@ export const useStore = create<State>(() => ({
   drafting: false,
   sync: null,
   history: initialHistory,
+  review: initialReview,
   prefs: loadPrefs(),
   dialog: null,
   toasts: [],
@@ -181,6 +206,7 @@ function applyRepoState(next: RepoState): void {
     historyRequest++
     detailsRequest++
     amendRequest++
+    reviewRequest++
   }
 
   const inclusions: Record<string, Inclusion> = {}
@@ -206,6 +232,7 @@ function applyRepoState(next: RepoState): void {
       ? {}
       : {
           history: initialHistory,
+          review: initialReview,
           draft: { summary: '', description: '', amend: false },
           dialog: null,
           sync: null,
@@ -225,6 +252,7 @@ function applyRepoState(next: RepoState): void {
   if (repo && historyActive && (headMoved || upstreamMoved || !sameRepo)) {
     void loadHistory(true)
   }
+  if (repo && get().tab === 'review') void loadReview()
 }
 
 function upstreamKey(repo: RepoSnapshot | null): string {
@@ -243,6 +271,7 @@ export function updatePrefs(patch: Partial<Prefs>): void {
 export function setTab(tab: Tab): void {
   set({ tab, showDetail: false })
   if (tab === 'history' && get().history.commits.length === 0) void loadHistory(true)
+  if (tab === 'review') void loadReview()
 }
 
 export function focusChanges(focus: ChangesFocus, showDetail = focus !== null): void {
@@ -483,38 +512,78 @@ export function changedFile(path: string): ChangedFile | undefined {
   return readyRepo()?.files.find((file) => file.path === path)
 }
 
+/** A toast action that puts back what a discard removed. */
+function undoDiscard(checkpoint: string, paths: string[]): Toast['action'] {
+  return {
+    label: 'Undo',
+    run: () =>
+      void run(
+        'checkpoint.restore',
+        { id: checkpoint, paths },
+        { title: 'Could not undo the discard', success: 'Changes restored' }
+      )
+  }
+}
+
+export async function discardFiles(files: ChangedFile[]): Promise<void> {
+  const result = await operation('changes.discard', {
+    files: files.map(({ path, oldPath, kind }) => ({ path, kind, ...(oldPath ? { oldPath } : {}) }))
+  })
+  if (!result.ok) {
+    showFailure('Could not discard the changes', result)
+    void refresh()
+    return
+  }
+  const only = files.length === 1 ? files[0] : undefined
+  toast(
+    only
+      ? `Discarded changes in ${splitPath(only.path).name}`
+      : `Discarded changes in ${files.length} files`,
+    'success',
+    undoDiscard(
+      result.value.checkpoint,
+      // A rename comes back only when its old path goes away again.
+      files.flatMap((file) => (file.oldPath ? [file.path, file.oldPath] : [file.path]))
+    )
+  )
+  void refresh()
+}
+
+export async function discardLines(
+  file: ChangedFile,
+  hash: string,
+  lines: number[]
+): Promise<void> {
+  const result = await operation('changes.discardLines', { file, hash, lines })
+  if (!result.ok) {
+    showFailure('Could not discard the lines', result)
+    void refresh()
+    return
+  }
+  if (result.value) {
+    toast(
+      `Discarded ${lines.length === 1 ? '1 line' : `${lines.length} lines`} in ${splitPath(file.path).name}`,
+      'success',
+      undoDiscard(result.value.checkpoint, [file.path])
+    )
+  }
+  void refresh()
+}
+
+/** Discards one file at once, because Undo brings it back. Several files ask first. */
 export function promptDiscardFiles(files: ChangedFile[]): void {
   if (files.length === 0) return
-  const many = files.length > 1
-  const only = files[0]
+  if (files.length === 1) {
+    void discardFiles(files)
+    return
+  }
   openDialog({
     kind: 'confirm',
-    title: many
-      ? `Discard changes in ${files.length} files?`
-      : `Discard changes in ${only ? splitPath(only.path).name : 'file'}?`,
-    body: many
-      ? 'Every change in these files is lost, and new files are deleted. This cannot be undone.'
-      : only?.kind === 'untracked' || only?.kind === 'added'
-        ? 'This new file is deleted. This cannot be undone.'
-        : 'Its changes are lost and it goes back to the last commit. This cannot be undone.',
+    title: `Discard changes in ${files.length} files?`,
+    body: 'Every change in these files goes away, and new files are deleted. Wake saves a checkpoint first, so you can undo this from the Review tab.',
     confirmLabel: 'Discard changes',
     destructive: true,
-    onConfirm: async () => {
-      await run(
-        'changes.discard',
-        {
-          files: files.map(({ path, oldPath, kind }) => ({
-            path,
-            kind,
-            ...(oldPath ? { oldPath } : {})
-          }))
-        },
-        {
-          title: 'Could not discard the changes',
-          success: many ? `Discarded changes in ${files.length} files` : 'Changes discarded'
-        }
-      )
-    }
+    onConfirm: () => discardFiles(files)
   })
 }
 
@@ -642,4 +711,82 @@ export async function selectCommit(sha: string, showDetail = true): Promise<void
     }))
     toast(message, 'error')
   }
+}
+
+// ---------- review ----------
+
+let reviewRequest = 0
+
+function compareBase(base: ReviewBase) {
+  return base.kind === 'branch'
+    ? ({ kind: 'branch' } as const)
+    : ({ kind: 'rev', rev: base.id } as const)
+}
+
+/** Reads the checkpoints and the comparison of the Review tab. The last answer stays on screen
+ *  while the new one loads. */
+export async function loadReview(): Promise<void> {
+  const ticket = ++reviewRequest
+  set((state) => ({ review: { ...state.review, loading: true } }))
+  try {
+    const checkpoints = await request('checkpoint.list', {})
+    if (ticket !== reviewRequest) return
+    let { base } = get().review
+    if (base.kind === 'checkpoint') {
+      const id = base.id
+      if (!checkpoints.some((item) => item.id === id)) base = { kind: 'branch' }
+    }
+    const result = await request('compare.files', { base: compareBase(base) })
+    if (ticket !== reviewRequest) return
+    set({ review: { base, checkpoints, result, loading: false, error: null } })
+  } catch (error) {
+    if (ticket !== reviewRequest) return
+    const message = error instanceof Error ? error.message : String(error)
+    set((state) => ({ review: { ...state.review, loading: false, error: message } }))
+  }
+}
+
+export function setReviewBase(base: ReviewBase, showDetail = true): void {
+  set((state) => ({ showDetail, review: { ...state.review, base, result: null, error: null } }))
+  void loadReview()
+}
+
+export async function saveCheckpoint(): Promise<void> {
+  const result = await operation('checkpoint.create', {})
+  if (!result.ok) {
+    showFailure('Could not save a checkpoint', result)
+    return
+  }
+  toast('Checkpoint saved', 'success')
+  await loadReview()
+}
+
+/** Puts the working tree, or only `paths`, back to a checkpoint, and offers to undo that. */
+export async function restoreCheckpoint(checkpoint: Checkpoint, paths?: string[]): Promise<void> {
+  const result = await operation('checkpoint.restore', {
+    id: checkpoint.id,
+    ...(paths ? { paths } : {})
+  })
+  if (!result.ok) {
+    showFailure('Could not restore the checkpoint', result)
+    void refresh()
+    return
+  }
+  const before = result.value.checkpoint
+  toast(
+    paths
+      ? `Restored ${paths.length === 1 ? splitPath(paths[0] ?? '').name : `${paths.length} files`}`
+      : 'Working tree restored',
+    'success',
+    {
+      label: 'Undo',
+      run: () =>
+        void run(
+          'checkpoint.restore',
+          { id: before, ...(paths ? { paths } : {}) },
+          { title: 'Could not undo the restore', success: 'Restore undone' }
+        )
+    }
+  )
+  await refresh()
 }

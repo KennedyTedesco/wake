@@ -17,6 +17,7 @@ function where(note: ReviewNote): string[] {
   const lines: string[] = [`File: ${note.path}`]
   if (note.source.kind === 'commit') lines.push(`Commit: ${note.source.shortSha}`)
   if (note.source.kind === 'stash') lines.push(`Stash: stash@{${note.source.index}}`)
+  if (note.source.kind === 'range') lines.push(`Compared with: ${note.source.label}`)
   const { anchor } = note
   if (anchor.kind === 'file') {
     lines.push('Scope: file')
