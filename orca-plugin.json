@@ -79,7 +79,7 @@
       {
         "key": "aiAgent",
         "title": "Coding agent",
-        "description": "The coding agent CLI that drafts commit messages with the sparkle button, and that New agent starts for review notes. It runs on your own account, so it must be installed and signed in. Automatic uses the first one it finds.",
+        "description": "The coding agent CLI that drafts commit messages with Write with AI, and that New agent starts for review notes. It runs on your own account, so it must be installed and signed in. Automatic uses the first one it finds.",
         "type": "string",
         "default": "auto",
         "enum": ["auto", "claude", "codex", "gemini", "opencode"],

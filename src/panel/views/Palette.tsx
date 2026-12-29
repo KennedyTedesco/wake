@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  Bot,
   CheckCheck,
   CloudUpload,
   Columns2,
@@ -49,6 +50,7 @@ import {
   promptDiscardFiles,
   publish,
   refresh,
+  reviewLastTurn,
   run,
   saveCheckpoint,
   setAllIncluded,
@@ -232,6 +234,14 @@ function useCommands(repo: RepoSnapshot, openBranches: () => void): Command[] {
           setTab('review')
           setReviewBase({ kind: 'branch' })
         }
+      },
+      {
+        id: 'review-turn',
+        group: 'Review',
+        title: 'Review the last agent turn',
+        hint: 'What changed since an agent last started to work',
+        icon: Bot,
+        run: () => void reviewLastTurn()
       },
       {
         id: 'checkpoint',

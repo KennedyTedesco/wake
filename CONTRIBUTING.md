@@ -21,14 +21,14 @@ WAKE_REPO=~/code/my-app pnpm preview
 
 ## How the code is organized
 
-| Path           | What it holds                                                                                                                                  |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/worker/`  | The Node worker that Orca starts. One module per area: status, diff, commit, history, branches, sync, stash, conflicts, AI, review notes, tab. |
-| `src/panel/`   | The React panel, built with Vite into `dist/panel`. `index.html` is the sidebar panel and `tab.html` is the full-size tab.                     |
-| `src/shared/`  | The contract between the panel and the worker (`protocol.ts`, `model.ts`), and the diff parser and patch builder that both sides use.          |
-| `test/`        | Integration tests that run git against temporary repositories.                                                                                 |
-| `types/`       | Orca's plugin typings. `pnpm types:sync` copies them from your Orca.                                                                           |
-| `docs/images/` | The icon and the screenshots for the README and the Orca plugin directory.                                                                     |
+| Path           | What it holds                                                                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/worker/`  | The Node worker that Orca starts. One module per area: status, diff, commit, history, branches, sync, stash, conflicts, checkpoints, comparisons, agent turns, AI, review notes, tab. |
+| `src/panel/`   | The React panel, built with Vite into `dist/panel`. `index.html` is the sidebar panel and `tab.html` is the full-size tab.                                                            |
+| `src/shared/`  | The contract between the panel and the worker (`protocol.ts`, `model.ts`), and the diff parser and patch builder that both sides use.                                                 |
+| `test/`        | Integration tests that run git against temporary repositories.                                                                                                                        |
+| `types/`       | Orca's plugin typings. `pnpm types:sync` copies them from your Orca.                                                                                                                  |
+| `docs/images/` | The icon and the screenshots for the README and the Orca plugin directory.                                                                                                            |
 
 Orca transpiles the worker's TypeScript when it loads it, so the worker uses only Node built-ins. The panel is bundled. `dist/` is in git because Orca installs a plugin straight from its repository: run `pnpm build` before you commit a panel change. CI fails when `dist/` is out of date.
 
@@ -47,6 +47,15 @@ Orca transpiles the worker's TypeScript when it loads it, so the worker uses onl
 - The worker (`src/worker/review.ts`) lists the workspace's agents with `agents.list`. It sends the text with `terminal.sendText` as one bracketed paste, then a carriage return as a second write after a short delay, as Orca does for its own notes. An escape byte in a note becomes `␛`, so a note cannot end the paste early. Orca refuses an empty `text`, so Enter cannot go as `enter: true` alone.
 - **New agent** calls `agent.launch` with the agent of the `aiAgent` setting.
 - `pnpm preview` answers `agents.list`, `terminal.sendText` and `agent.launch` with stubs and logs what the worker sends.
+
+## Checkpoints and the Review tab
+
+- A checkpoint is a commit of the whole working tree (tracked and untracked files, never ignored ones) behind `refs/worktree/wake/checkpoints`. Its parent is `HEAD` at that time, and the ref's reflog is the list (`src/worker/checkpoints.ts`). The worker writes the tree from a copy of the index, so the index and `git status` do not change.
+- Each discard and each restore saves a checkpoint first. The paths that the operation overwrites or deletes go in `include`: the checkpoint holds them whatever their size, or the operation stops.
+- The worker listens to `agent.status.changed` and saves a checkpoint when an agent starts a turn (`src/worker/turns.ts`). A turn that goes on after a permission prompt does not start a new one, and two checkpoints in a row of the same tree are one.
+- `compare.files` and `diff.range` compare the working tree with the start of the branch or with a checkpoint (`src/worker/compare.ts`).
+- The panel keeps the Viewed marks (`src/panel/state/viewed.ts`) and the commit draft (`src/panel/state/draft.ts`) in `localStorage`, per repository, the same way as the notes.
+- In the preview, `POST /__wake/emit` with `{ "event", "payload" }` fires a host event at the worker, as `orca plugin dev emit` does in Orca.
 
 ## Tests
 

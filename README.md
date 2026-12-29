@@ -47,16 +47,29 @@ Changed files appear in a filterable folder tree (or flat list) with checkboxes 
 
 - Click a line number in the diff to include or exclude that line. Drag or `Shift+click` to toggle a range, or toggle an entire hunk from its header.
 - Partial files show how many changed lines are included (such as `26/27`). Excluded lines stay in your working tree for the next commit.
-- Discard changes in a single hunk, a file, a folder, all excluded files, or the entire working tree, always behind a confirmation prompt.
-- Use the sparkle button in the summary field to draft a commit message from the lines you kept. Wake runs the coding agent CLI you already have installed (Claude Code, Codex, Gemini CLI, or OpenCode).
+- Discard changes in a single hunk, a file, a folder, all excluded files, or the entire working tree. Wake saves a checkpoint first, so every discard has an **Undo**. A discard of more than one file asks you to confirm.
+- Use **Write with AI** in the commit box to draft a commit message from the lines you kept. Wake runs the coding agent CLI you already have installed (Claude Code, Codex, Gemini CLI, or OpenCode).
 - Click **Undo** above the commit box to move the latest unpushed commit back into your working tree.
 - Stash all changes or pick **Stash with message...** from the changes menu.
+- The message you write stays when Orca closes the panel, and the sidebar and the tab show the same draft.
+
+## Review a branch or an agent turn
+
+The **Review** tab compares your working tree with an earlier state, on one page, like a pull request.
+
+- **Start of this branch** shows every change on the branch, committed or not.
+- A **checkpoint** is a copy of the working tree. Wake saves one when an agent starts a turn, before each discard and before each restore. You can also save one yourself.
+- Select the checkpoint of an agent turn to see only what the agent changed after it.
+- Mark a file as **Viewed** to track your progress. The mark goes away when the file changes again.
+- Restore one file, or the whole working tree, to a checkpoint. Wake saves the current state first, so you can undo the restore.
+
+Checkpoints stay in the repository's own Git data, behind the ref `refs/worktree/wake/checkpoints`. They do not change your index, your branches or your stashes, and a normal push does not send them.
 
 ## Send review notes to your agent
 
 Comment on an agent's changes the way you review a pull request. Select lines of code and click **Add a note**, hover a line and drag the **+** button down the gutter, or click the note button in the file header to note the whole file. Notes work on uncommitted changes, stashes, and commits in history.
 
-Notes are saved per repository and collected in the notes drawer next to the **Changes** and **History** tabs. Click any note in the drawer to jump back to its exact file and line.
+Notes are saved per repository and collected in the notes drawer next to the **Changes**, **Review** and **History** tabs. Click any note in the drawer to jump back to its exact file and line.
 
 When you finish reviewing, choose a running agent in the workspace and click **Send**. Wake formats every note into one prompt with the file path, line numbers, diff excerpt (`+` and `-` lines), and your comment. Turn off **Submit at once** to paste the prompt without pressing Enter, start a **New agent**, or copy the formatted notes to your clipboard.
 
@@ -89,6 +102,10 @@ The sync button fetches, pulls, pushes, or republishes a branch whose upstream w
 
 ![Branch menu under the current branch with filter input, default branch, recent branches, and per-branch actions](docs/images/branches.webp)
 
+## Command palette
+
+Press `⌘K` to run any Wake command by name: commit, switch branch, fetch, pull, push, stash, save a checkpoint, review the last agent turn, change the diff layout, and more. Type a file name to open a changed file.
+
 ## Light and dark themes
 
 Wake follows your active Orca theme with separate light and dark color palettes.
@@ -97,36 +114,38 @@ Wake follows your active Orca theme with separate light and dark color palettes.
 
 ## Keyboard shortcuts
 
-| Shortcut       | Action                                                                  |
-| -------------- | ----------------------------------------------------------------------- |
-| `⌘⇧G`          | Open Wake in a full-size tab                                            |
-| `⌘⌥G`          | Show Wake in Orca's right sidebar                                       |
-| `⌘1` / `⌘2`    | Switch between **Changes** and **History**                              |
-| `⌘B`           | Open or close the branch menu                                           |
-| `⌘\`           | Fold or expand the left sidebar                                         |
-| `⌘⇧N`          | Open or close the review notes drawer                                   |
-| `/`            | Focus the file or commit filter                                         |
-| `n` / `p`      | Jump to the next or previous change in the diff                         |
-| `⌘⏎`           | Commit from the message box, or save a review note                      |
-| `Delete` / `⌫` | Discard changes in the focused file (asks to confirm)                   |
-| `Esc`          | Close menus, cancel a note, close the drawer, or return to the terminal |
+| Shortcut           | Action                                                                  |
+| ------------------ | ----------------------------------------------------------------------- |
+| `⌘⇧G`              | Open Wake in a full-size tab                                            |
+| `⌘⌥G`              | Show Wake in Orca's right sidebar                                       |
+| `⌘1` / `⌘2` / `⌘3` | Switch between **Changes**, **Review** and **History**                  |
+| `⌘K`               | Open the command palette                                                |
+| `⌘B`               | Open or close the branch menu                                           |
+| `⌘\`               | Fold or expand the left sidebar                                         |
+| `⌘⇧N`              | Open or close the review notes drawer                                   |
+| `/`                | Focus the file or commit filter                                         |
+| `n` / `p`          | Jump to the next or previous change in the diff                         |
+| `⌘⏎`               | Commit from the message box, or save a review note                      |
+| `Delete` / `⌫`     | Discard changes in the focused file (with an **Undo**)                  |
+| `Esc`              | Close menus, cancel a note, close the drawer, or return to the terminal |
 
 ## Settings
 
 Open **Settings > Plugins > Wake** in Orca.
 
-| Setting                             | What it does                                                                                                                                    |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fetch automatically every (minutes) | Keeps ahead and behind counts current in the background. Set `0` to turn it off.                                                                |
-| Coding agent                        | Picks the CLI used to draft commit messages and start a **New agent** from review notes. **Automatic** uses the first installed agent it finds. |
-| Model for commit messages           | Passes `--model` to the agent (such as `haiku` or `gpt-5-mini`). Leave empty for the agent's default.                                           |
-| Commit message instructions         | Adds extra rules for drafted messages, such as "Use Conventional Commits" or "Write in Portuguese".                                             |
+| Setting                                       | What it does                                                                                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fetch automatically every (minutes)           | Keeps ahead and behind counts current in the background. Set `0` to turn it off.                                                                |
+| Save a checkpoint when an agent starts a turn | The **Review** tab then shows what each turn changed, and can put files back. On by default.                                                    |
+| Coding agent                                  | Picks the CLI used to draft commit messages and start a **New agent** from review notes. **Automatic** uses the first installed agent it finds. |
+| Model for commit messages                     | Passes `--model` to the agent (such as `haiku` or `gpt-5-mini`). Leave empty for the agent's default.                                           |
+| Commit message instructions                   | Adds extra rules for drafted messages, such as "Use Conventional Commits" or "Write in Portuguese".                                             |
 
 ## Good to know
 
 - Wake supports local workspaces on your computer. Remote SSH workspaces are not supported yet.
 - Plugins cannot open interactive password prompts. When a push or pull needs credentials, Wake offers to run the command in an Orca terminal.
-- Wake collects no telemetry and sends no network requests of its own. Only `git` talks to your remotes, `gh` checks for an open pull request on GitHub remotes when installed, and the sparkle button sends your selected diff lines to the local coding agent CLI you chose.
+- Wake collects no telemetry and sends no network requests of its own. Only `git` talks to your remotes, `gh` checks for an open pull request on GitHub remotes when installed, and **Write with AI** sends your selected diff lines to the local coding agent CLI you chose.
 
 ## Contributing
 

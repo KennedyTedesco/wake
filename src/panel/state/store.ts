@@ -765,6 +765,26 @@ export function setReviewBase(base: ReviewBase, showDetail = true): void {
   void loadReview()
 }
 
+/** Opens the Review tab on the newest checkpoint of an agent turn. */
+export async function reviewLastTurn(): Promise<void> {
+  const root = readyRepo()?.root ?? null
+  let checkpoints: Checkpoint[]
+  try {
+    checkpoints = await request('checkpoint.list', {})
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 'error')
+    return
+  }
+  if (readyRepo()?.root !== root) return
+  const turn = checkpoints.find((checkpoint) => checkpoint.kind === 'agent')
+  if (!turn) {
+    toast('No agent turn to review yet: Wake saves a checkpoint when an agent starts to work')
+    return
+  }
+  set({ tab: 'review' })
+  setReviewBase({ kind: 'checkpoint', id: turn.id })
+}
+
 export async function saveCheckpoint(): Promise<void> {
   const result = await operation('checkpoint.create', {})
   if (!result.ok) {
