@@ -57,7 +57,7 @@
         "command": "openTab"
       }
     ],
-    "events": [{ "on": "workspace.changed" }],
+    "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
     "settings": [
       {
         "key": "autoFetchMinutes",
@@ -67,6 +67,13 @@
         "default": 15,
         "minimum": 0,
         "maximum": 240
+      },
+      {
+        "key": "agentCheckpoints",
+        "title": "Save a checkpoint when an agent starts a turn",
+        "description": "The Review tab then shows what each turn changed, and can put files back. A checkpoint stays in the repository's own Git data: a normal push does not send it.",
+        "type": "boolean",
+        "default": true
       },
       {
         "key": "aiAgent",

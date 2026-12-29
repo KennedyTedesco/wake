@@ -16,7 +16,12 @@ import {
   mergeBranch,
   renameBranch
 } from './branches'
-import { createManualCheckpoint, listCheckpoints, restoreCheckpoint } from './checkpoints'
+import {
+  createCheckpoint,
+  createManualCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint
+} from './checkpoints'
 import { openPanelWithCli } from './cli'
 import {
   checkoutCommit,
@@ -45,6 +50,7 @@ import { readRemoteConfig, readSnapshot } from './status'
 import { statusBarView } from './statusbar'
 import { fetchRemote, publish, runSync } from './sync'
 import { prepareTabFile } from './tab'
+import { type AgentState, startsTurn, turnLabel } from './turns'
 import { type RepoWatcher, watchRepo } from './watch'
 
 type Handler<K extends keyof PluginRequests> = (
@@ -391,6 +397,33 @@ function start(orca: OrcaWorkerApi): () => void {
       instructions: typeof values.aiInstructions === 'string' ? values.aiInstructions : ''
     }
   }
+
+  /** Saves the working tree of the workspace where an agent starts a turn. */
+  async function checkpointTurn(workspaceId: string, title: string | undefined) {
+    if ((await orca.settings.get('agentCheckpoints').catch(() => undefined)) === false) return
+    if (!orca.host.has('workspace.list')) return
+    const { workspaces } = await orca.host.call('workspace.list', {})
+    const workspace = workspaces.find((row) => row.id === workspaceId)
+    if (!workspace || (workspace.hostId !== null && workspace.hostId !== 'local')) return
+    const ctx = await openRepo(workspace.path)
+    if (!ctx || stopped) return
+    await queue.run(ctx.commonDir, () =>
+      createCheckpoint(ctx, { kind: 'agent', label: turnLabel(title) })
+    )
+    if ((await focus.current())?.id === workspaceId) changed('operation')
+  }
+
+  const agentStates = new Map<string, AgentState>()
+  disposables.push(
+    orca.events.on('agent.status.changed', async (event) => {
+      const previous = agentStates.get(event.paneKey)
+      agentStates.set(event.paneKey, event.state)
+      if (stopped || !event.workspaceId || !startsTurn(previous, event.state)) return
+      await checkpointTurn(event.workspaceId, event.title).catch((error: unknown) =>
+        orca.log(`Wake: the agent turn checkpoint failed: ${String(error)}`)
+      )
+    })
+  )
 
   void scheduleAutoFetch()
   const settingsSub = orca.settings.onDidChange(({ key }) => {

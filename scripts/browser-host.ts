@@ -12,6 +12,7 @@ const API = '/__wake'
 
 function fakeOrca(repo: string, post: (event: string, payload: unknown) => void) {
   const handlers = new Map<string, Handler>()
+  const listeners = new Map<string, Listener[]>()
   const name = basename(repo)
   const context = { workspaceId: 'preview', branch: '', displayName: name, terminals: [] }
   const settings: Record<string, unknown> = { autoFetchMinutes: 0 }
@@ -90,6 +91,7 @@ function fakeOrca(repo: string, post: (event: string, payload: unknown) => void)
     },
     events: {
       on(event: string, listener: Listener) {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener])
         if (event === 'workspace.changed') setTimeout(() => listener({ context }), 0)
         return disposable
       }
@@ -113,7 +115,10 @@ function fakeOrca(repo: string, post: (event: string, payload: unknown) => void)
     secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
     log: (message: string) => console.log(`[worker] ${message}`)
   }
-  return { orca, handlers }
+  const emit = (event: string, payload: unknown) => {
+    for (const listener of listeners.get(event) ?? []) listener(payload)
+  }
+  return { orca, handlers, emit }
 }
 
 function json(response: ServerResponse, status: number, body: unknown) {
@@ -133,7 +138,7 @@ export function browserHost(): Plugin {
         for (const client of clients)
           client.write(`data: ${JSON.stringify({ event, payload })}\n\n`)
       }
-      const { orca, handlers } = fakeOrca(repo, post)
+      const { orca, handlers, emit } = fakeOrca(repo, post)
       const worker = await server.ssrLoadModule(
         resolve(import.meta.dirname, '../src/worker/main.ts')
       )
@@ -147,6 +152,23 @@ export function browserHost(): Plugin {
         response.write(': connected\n\n')
         clients.add(response)
         response.on('close', () => clients.delete(response))
+      })
+
+      // Stands in for `orca plugin dev emit`: POST { event, payload } fires a host event.
+      server.middlewares.use(`${API}/emit`, (request, response) => {
+        let body = ''
+        request.on('data', (chunk) => {
+          body += chunk
+        })
+        request.on('end', () => {
+          try {
+            const { event, payload } = JSON.parse(body) as { event: string; payload: unknown }
+            emit(event, payload)
+            json(response, 200, { ok: true })
+          } catch {
+            json(response, 400, { code: 'invalid_params', message: 'Bad JSON request body' })
+          }
+        })
       })
 
       server.middlewares.use(`${API}/request`, (request, response) => {
