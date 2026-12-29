@@ -42,7 +42,8 @@ type Capture = {
 export type CheckpointOptions = {
   kind: CheckpointKind
   label: string
-  /** Untracked paths to save whatever their size. */
+  /** Paths that the caller is about to overwrite or delete. Each one that exists on disk is
+   *  saved whatever its size, also when git ignores it, or the checkpoint fails. */
   include?: readonly string[]
   maxUntrackedBytes?: number
 }
@@ -76,12 +77,62 @@ export async function captureWorkingTree<T>(
         stdin: kept.map((path) => `${path}\0`).join('')
       })
     }
+    if (options.include?.length) await protect(ctx, env, options.include)
     const tree = (await ctx.git.read(['write-tree'], { env })).trim()
     return await use({ env, tree, skipped })
   } finally {
     await rm(index, { force: true })
     await rm(`${index}.lock`, { force: true })
   }
+}
+
+/**
+ * Makes sure that every path of `paths` that exists on disk is in the temporary index. An
+ * ignored file goes in by force. A folder that the index holds nothing of (a nested repository)
+ * cannot be saved: this throws, so the caller destroys nothing.
+ */
+async function protect(
+  ctx: RepoContext,
+  env: Record<string, string>,
+  paths: readonly string[]
+): Promise<void> {
+  const held = new Set((await ctx.git.read(['ls-files', '-z', '--cached'], { env })).split('\0'))
+  const forced: string[] = []
+  for (const raw of paths) {
+    const path = raw.replace(/\/+$/, '')
+    if (held.has(path)) continue
+    const stats = await lstat(join(ctx.root, path)).catch(() => null)
+    if (!stats) continue
+    if (stats.isDirectory()) {
+      const prefix = `${path}/`
+      let holdsPart = false
+      for (const file of held) {
+        if (file.startsWith(prefix)) {
+          holdsPart = true
+          break
+        }
+      }
+      if (holdsPart) continue
+      throw cannotSave(path)
+    }
+    forced.push(path)
+  }
+  if (forced.length === 0) return
+  await ctx.git.read(['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'], {
+    env,
+    literalPaths: true,
+    stdin: forced.map((path) => `${path}\0`).join('')
+  })
+  const added = new Set((await ctx.git.read(['ls-files', '-z', '--cached'], { env })).split('\0'))
+  const lost = forced.find((path) => !added.has(path))
+  if (lost) throw cannotSave(lost)
+}
+
+function cannotSave(path: string): Error {
+  return hostError(
+    'action_failed',
+    `Wake could not save ${path} in a checkpoint, so it changed nothing. A folder with its own repository cannot be saved: change it yourself.`
+  )
 }
 
 async function withinSize(
@@ -256,7 +307,10 @@ async function restorePaths(ctx: RepoContext, id: string, paths: readonly string
     }
     for (const path of paths) {
       const inCheckpoint = held.some((file) => file === path || file.startsWith(`${path}/`))
-      if (!inCheckpoint) await removeInside(ctx, path)
+      if (inCheckpoint) continue
+      // A folder that took the place of the file is not what the checkpoint replaced: keep it.
+      const stats = await lstat(insideRoot(ctx, path)).catch(() => null)
+      if (stats && !stats.isDirectory()) await removeInside(ctx, path)
     }
   } finally {
     await rm(index, { force: true })
@@ -271,7 +325,8 @@ async function restorePaths(ctx: RepoContext, id: string, paths: readonly string
  */
 export async function restoreCheckpoint(
   ctx: RepoContext,
-  input: RequestInput<'checkpoint.restore'>
+  input: RequestInput<'checkpoint.restore'>,
+  limits: Pick<CheckpointOptions, 'maxUntrackedBytes'> = {}
 ): Promise<RequestOutput<'checkpoint.restore'>> {
   const id = await requireCheckpoint(ctx, input.id)
   if (input.paths !== undefined) {
@@ -280,6 +335,7 @@ export async function restoreCheckpoint(
     }
     for (const path of input.paths) insideRoot(ctx, path)
     const before = await createCheckpoint(ctx, {
+      ...limits,
       kind: 'restore',
       label: `Before restoring ${describePaths(input.paths)}`,
       include: input.paths
@@ -292,15 +348,26 @@ export async function restoreCheckpoint(
   if (operation) {
     return failure('other', `Finish or abort the ${operation} before you restore a checkpoint.`)
   }
-  const before = await captureWorkingTree(ctx, {}, async (capture) => {
-    const saved = await save(ctx, capture, {
-      kind: 'restore',
-      label: 'Before restoring a checkpoint'
-    })
-    // The temporary index holds the working tree, so only the files that differ are rewritten.
-    await ctx.git.read(['read-tree', '--reset', '-u', id], { env: capture.env })
-    return saved
-  })
+  // The restore writes every file of the checkpoint, also over a file that git ignores now or
+  // that is too large for an ordinary checkpoint: the checkpoint taken first must hold those.
+  const overwritten = (
+    await ctx.git.read(['ls-tree', '-r', '-z', '--name-only', id], { readOnly: true })
+  )
+    .split('\0')
+    .filter(Boolean)
+  const before = await captureWorkingTree(
+    ctx,
+    { ...limits, include: overwritten },
+    async (capture) => {
+      const saved = await save(ctx, capture, {
+        kind: 'restore',
+        label: 'Before restoring a checkpoint'
+      })
+      // The temporary index holds the working tree, so only the files that differ are rewritten.
+      await ctx.git.read(['read-tree', '--reset', '-u', id], { env: capture.env })
+      return saved
+    }
+  )
   // Staged entries of files that the restore removed would show as deletions of files HEAD
   // never had.
   const head = await revParse(ctx, 'HEAD')

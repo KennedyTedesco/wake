@@ -204,6 +204,67 @@ describe('checkpoint.restore', () => {
   })
 })
 
+describe('what a checkpoint must hold', () => {
+  it('refuses to discard a nested repository, and leaves it alone', async () => {
+    const repo = dirtyRepo()
+    repo.write('vendor/lib/file.txt', 'inner\n')
+    repo.git('-C', join(repo.root, 'vendor/lib'), 'init', '-q')
+    const ctx = await contextOf(repo)
+
+    await expect(
+      discardChanges(ctx, { files: [{ path: 'vendor/lib/', kind: 'untracked' }] })
+    ).rejects.toThrow(/could not save vendor\/lib/)
+    expect(repo.read('vendor/lib/file.txt')).toBe('inner\n')
+    expect(repo.read('a.txt')).toBe('a2\n')
+  })
+
+  it('saves an ignored file before a discard deletes it', async () => {
+    const repo = dirtyRepo()
+    const ctx = await contextOf(repo)
+
+    const discarded = await discardChanges(ctx, {
+      files: [{ path: 'ignored/cache', kind: 'untracked' }]
+    })
+    if (!discarded.ok) throw new Error(discarded.message)
+    expect(existsSync(join(repo.root, 'ignored/cache'))).toBe(false)
+
+    await restoreCheckpoint(ctx, { id: discarded.value.checkpoint, paths: ['ignored/cache'] })
+    expect(repo.read('ignored/cache')).toBe('x\n')
+  })
+
+  it('saves a large or ignored file before a full restore writes over it', async () => {
+    const repo = make()
+    repo.write('a.txt', 'a\n')
+    repo.commitAll('init')
+    repo.write('big.bin', 'small\n')
+    repo.write('secret.env', 'old\n')
+    const ctx = await contextOf(repo)
+    const checkpoint = await createCheckpoint(ctx, { kind: 'manual', label: 'Before' })
+    repo.write('big.bin', 'x'.repeat(5000))
+    repo.write('secret.env', 'new\n')
+    repo.write('.gitignore', 'secret.env\n')
+
+    const result = await restoreCheckpoint(ctx, { id: checkpoint.id }, { maxUntrackedBytes: 1000 })
+
+    if (!result.ok) throw new Error(result.message)
+    expect(repo.read('big.bin')).toBe('small\n')
+    expect(repo.read('secret.env')).toBe('old\n')
+    const before = result.value.checkpoint
+    expect(repo.git('show', `${before}:big.bin`)).toHaveLength(5000)
+    expect(repo.git('show', `${before}:secret.env`)).toBe('new\n')
+  })
+
+  it('keeps a folder that took the place of a restored path', async () => {
+    const repo = dirtyRepo()
+    const ctx = await contextOf(repo)
+    const checkpoint = await createCheckpoint(ctx, { kind: 'manual', label: 'Before' })
+    repo.write('later/inner.txt', 'inner\n')
+
+    await restoreCheckpoint(ctx, { id: checkpoint.id, paths: ['later'] })
+    expect(repo.read('later/inner.txt')).toBe('inner\n')
+  })
+})
+
 describe('discard with a checkpoint', () => {
   it('undoes a discard of modified, new, staged and deleted files', async () => {
     const repo = dirtyRepo()

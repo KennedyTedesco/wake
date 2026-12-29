@@ -328,8 +328,9 @@ export function insideRoot(ctx: RepoContext, path: string): string {
   return full
 }
 
-/** Deletes a repository file or folder. It refuses a path whose parent folder is a symlink that
- *  leaves the repository. */
+/** Deletes one repository file, never a folder: a checkpoint cannot bring back a folder with
+ *  its own repository. It refuses a path whose parent folder is a symlink that leaves the
+ *  repository. */
 export async function removeInside(ctx: RepoContext, path: string): Promise<void> {
   const full = insideRoot(ctx, path)
   const [root, parent] = await Promise.all([
@@ -341,5 +342,5 @@ export async function removeInside(ctx: RepoContext, path: string): Promise<void
   if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw hostError('invalid_params', `${path} traverses outside the repository`)
   }
-  await rm(full, { force: true, recursive: true })
+  await rm(full, { force: true })
 }
