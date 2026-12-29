@@ -117,6 +117,29 @@ export type CommitDetails = {
   coAuthors: { name: string; email: string }[]
 }
 
+/** A file of a comparison, with the blob it became: the same blob means the same content. */
+export type CompareFile = CommitFile & { blob: string | null }
+
+/** What a comparison starts from: where the branch left the default branch, or a commit. */
+export type CompareBase = { kind: 'branch' } | { kind: 'rev'; rev: string }
+
+/** Everything that changed between a base commit and the working tree as it is now. */
+export type Comparison = {
+  /** The base commit. */
+  base: string
+  /** A name for the base: the default branch, the upstream, or a short SHA. */
+  baseLabel: string
+  /** The tree of the working tree, untracked files included. */
+  target: string
+  /** Commits on HEAD that the base does not have. */
+  commits: number
+  files: CompareFile[]
+}
+
+export type CompareResult =
+  | { kind: 'ready'; comparison: Comparison }
+  | { kind: 'unavailable'; reason: string }
+
 export type Branch = {
   name: string
   /** `refs/heads/...` or `refs/remotes/...`. */
@@ -149,6 +172,34 @@ export type Stash = {
   message: string
   branch: string | null
   date: number
+}
+
+export type CheckpointKind =
+  /** The person asked for it. */
+  | 'manual'
+  /** Taken before a discard. */
+  | 'discard'
+  /** Taken before a checkpoint was restored, so the restore can be undone. */
+  | 'restore'
+  /** Taken before an abort or a conflict resolution that overwrites files. */
+  | 'operation'
+  /** Taken when an agent started a turn. */
+  | 'agent'
+
+/** A copy of the working tree (tracked and untracked files) that Wake can put back. */
+export type Checkpoint = {
+  /** The SHA of the commit that holds the tree. Its parent is HEAD at that time. */
+  id: string
+  kind: CheckpointKind
+  label: string
+  /** Epoch ms. */
+  createdAt: number
+  branch: string | null
+  headSha: string | null
+  /** Files that differed from HEAD. */
+  fileCount: number
+  /** Untracked files left out for their size. */
+  skipped: number
 }
 
 /** Which changed lines of a file go into a commit or get discarded. `lines` are ordinals of the

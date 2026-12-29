@@ -4,8 +4,11 @@ import type {
   AgentTarget,
   BranchList,
   ChangedFile,
+  Checkpoint,
   Commit,
   CommitDetails,
+  CompareBase,
+  CompareResult,
   FileDiff,
   FileSelection,
   OpResult,
@@ -33,6 +36,17 @@ export type Requests = {
     output: FileDiff
   }
 
+  /** One file between two commits or trees, such as the two sides of a `compare.files` answer. */
+  'diff.range': {
+    input: {
+      base: string
+      target: string
+      file: Pick<ChangedFile, 'path' | 'oldPath'>
+    } & DiffOptions
+    output: FileDiff
+  }
+  'compare.files': { input: { base: CompareBase }; output: CompareResult }
+
   'commit.create': {
     input: { summary: string; description: string; amend: boolean; files: FileSelection[] }
     output: OpResult<{ sha: string }>
@@ -57,10 +71,23 @@ export type Requests = {
   }
   'ai.cancel': { input: Record<string, never>; output: null }
 
-  'changes.discard': { input: { files: WorkingFileRef[] }; output: OpResult }
+  /** Both discards answer the checkpoint they took first: restore it to undo the discard. */
+  'changes.discard': {
+    input: { files: WorkingFileRef[] }
+    output: OpResult<{ checkpoint: string }>
+  }
   'changes.discardLines': {
     input: { file: WorkingFileRef; hash: string; lines: number[] }
-    output: OpResult
+    output: OpResult<{ checkpoint: string } | null>
+  }
+
+  'checkpoint.list': { input: Record<string, never>; output: Checkpoint[] }
+  'checkpoint.create': { input: { label?: string }; output: OpResult<Checkpoint> }
+  /** Puts the working tree, or only `paths`, back to a checkpoint. Answers the checkpoint taken
+   *  just before, which undoes the restore. */
+  'checkpoint.restore': {
+    input: { id: string; paths?: string[] }
+    output: OpResult<{ checkpoint: string }>
   }
   'changes.ignore': { input: { pattern: string }; output: OpResult }
 

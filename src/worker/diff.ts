@@ -1,8 +1,8 @@
 // `diff.*`: one file's diff, with both full sides for syntax highlighting, or the image or binary
 // stand-in when a text diff makes no sense.
 import { createHash } from 'node:crypto'
-import { lstat, readFile, readlink } from 'node:fs/promises'
-import { extname, isAbsolute, join, normalize, relative, sep } from 'node:path'
+import { lstat, readFile, readlink, realpath, rm } from 'node:fs/promises'
+import { dirname, extname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChangedFile, FileDiff } from '../shared/model'
 import type { DiffOptions, RequestInput, WorkingFileRef } from '../shared/protocol'
 import { hostError } from './failure'
@@ -222,7 +222,7 @@ async function theirsName(ctx: RepoContext): Promise<string> {
 }
 
 /** Diffs one file between two commits or trees. */
-async function treeDiff(
+export async function treeDiff(
   ctx: RepoContext,
   from: string,
   to: string,
@@ -326,4 +326,20 @@ export function insideRoot(ctx: RepoContext, path: string): string {
     throw hostError('invalid_params', `${path} is outside the repository`)
   }
   return full
+}
+
+/** Deletes a repository file or folder. It refuses a path whose parent folder is a symlink that
+ *  leaves the repository. */
+export async function removeInside(ctx: RepoContext, path: string): Promise<void> {
+  const full = insideRoot(ctx, path)
+  const [root, parent] = await Promise.all([
+    realpath(ctx.root).catch(() => ctx.root),
+    realpath(dirname(full)).catch(() => null)
+  ])
+  if (!parent) return
+  const rel = relative(root, parent)
+  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw hostError('invalid_params', `${path} traverses outside the repository`)
+  }
+  await rm(full, { force: true, recursive: true })
 }

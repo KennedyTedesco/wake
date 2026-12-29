@@ -2,6 +2,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import type { OpResult } from '../shared/model'
 import type { RequestInput } from '../shared/protocol'
+import { createCheckpoint, describePaths } from './checkpoints'
 import { hookInstalled, runOp } from './commit'
 import { insideRoot } from './diff'
 import { failure, gitFailure } from './failure'
@@ -15,6 +16,7 @@ const NO_EDITOR = { GIT_EDITOR: 'true' }
 export async function abortOperation(ctx: RepoContext): Promise<OpResult> {
   const operation = readOperation(ctx)
   if (!operation) return failure('other', 'Nothing is in progress.')
+  await createCheckpoint(ctx, { kind: 'operation', label: `Before aborting the ${operation}` })
   return runOp(ctx, [operation, '--abort'])
 }
 
@@ -57,6 +59,11 @@ export async function resolveConflict(
     return runOp(ctx, ['add', '-A', '--', input.path], literal)
   }
   const side = input.using === 'ours' ? '--ours' : '--theirs'
+  await createCheckpoint(ctx, {
+    kind: 'operation',
+    label: `Before taking ${input.using} for ${describePaths([input.path])}`,
+    include: [input.path]
+  })
   const args = ['checkout', side, '--', input.path]
   const checkedOut = await ctx.git.run(args, literal)
   if (checkedOut.exitCode !== 0) {

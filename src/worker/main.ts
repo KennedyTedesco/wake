@@ -16,6 +16,7 @@ import {
   mergeBranch,
   renameBranch
 } from './branches'
+import { createManualCheckpoint, listCheckpoints, restoreCheckpoint } from './checkpoints'
 import { openPanelWithCli } from './cli'
 import {
   checkoutCommit,
@@ -29,6 +30,7 @@ import {
   revertCommit,
   undoCommit
 } from './commit'
+import { compareFiles, rangeDiff } from './compare'
 import { abortOperation, continueOperation, resolveConflict } from './conflicts'
 import { commitDiff, insideRoot, stashDiff, workingDiff } from './diff'
 import { failure, hostError, ok } from './failure'
@@ -178,6 +180,8 @@ function start(orca: OrcaWorkerApi): () => void {
   wire('diff.working', workingDiff)
   wire('diff.commit', commitDiff)
   wire('diff.stash', stashDiff)
+  wire('diff.range', rangeDiff)
+  wire('compare.files', compareFiles)
 
   wire('commit.create', createCommit, true)
   wire('commit.undo', undoCommit, true)
@@ -203,6 +207,10 @@ function start(orca: OrcaWorkerApi): () => void {
   wire('changes.discard', discardChanges, true)
   wire('changes.discardLines', discardLines, true)
   wire('changes.ignore', ignorePattern, true)
+
+  wire('checkpoint.list', listCheckpoints)
+  wire('checkpoint.create', createManualCheckpoint, true)
+  wire('checkpoint.restore', restoreCheckpoint, true)
 
   wire('history.log', readLog)
   wire('history.details', readDetails)

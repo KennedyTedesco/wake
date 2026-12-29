@@ -1,12 +1,20 @@
 // `commit.*` and `changes.*`: the GitHub Desktop model. The index is an implementation detail: a
 // commit holds exactly the files and lines the person ticked, whatever was staged before.
-import { access, appendFile, constants, readFile, realpath, rm } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { access, appendFile, constants, readFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { parsePatch } from '../shared/diff/parse'
 import { buildPartialPatch } from '../shared/diff/patch'
 import type { OpResult } from '../shared/model'
 import type { RequestInput, RequestOutput, WorkingFileRef } from '../shared/protocol'
-import { insideRoot, patchHash, requirePath, resolveCommit, workingPatch } from './diff'
+import { createCheckpoint, describePaths } from './checkpoints'
+import {
+  insideRoot,
+  patchHash,
+  removeInside,
+  requirePath,
+  resolveCommit,
+  workingPatch
+} from './diff'
 import { type Failure, failure, gitFailure, hostError, ok } from './failure'
 import { type GitOptions, HOOK_TIMEOUT_MS } from './git'
 import type { RepoContext } from './repo'
@@ -260,29 +268,26 @@ async function existsInHead(ctx: RepoContext, path: string): Promise<boolean> {
   return result.exitCode === 0
 }
 
-/** Checks that the parent directory resolves inside the repo root so symlink dirs cannot escape. */
-async function assertParentInsideRoot(ctx: RepoContext, full: string, path: string): Promise<void> {
-  const rootReal = await realpath(ctx.root).catch(() => ctx.root)
-  const parentReal = await realpath(dirname(full)).catch(() => null)
-  if (!parentReal) return
-  const rel = relative(rootReal, parentReal)
-  if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw hostError('invalid_params', `${path} traverses outside the repository`)
-  }
-}
-
 export async function discardChanges(
   ctx: RepoContext,
   input: RequestInput<'changes.discard'>
-): Promise<OpResult> {
+): Promise<RequestOutput<'changes.discard'>> {
   if (!Array.isArray(input.files)) throw hostError('invalid_params', 'Bad file list')
+  for (const file of input.files) {
+    insideRoot(ctx, file.path)
+    if (file.oldPath) insideRoot(ctx, file.oldPath)
+  }
+  const paths = input.files.map((file) => file.path)
+  const checkpoint = await createCheckpoint(ctx, {
+    kind: 'discard',
+    label: `Before discarding ${describePaths(paths)}`,
+    include: paths
+  })
   const headExists = await hasHead(ctx)
   const restore: string[] = []
   const unstage: string[] = []
   const remove: string[] = []
   for (const file of input.files) {
-    insideRoot(ctx, file.path)
-    if (file.oldPath) insideRoot(ctx, file.oldPath)
     if (file.kind === 'untracked') {
       remove.push(file.path)
     } else if (!headExists || file.kind === 'added') {
@@ -311,31 +316,32 @@ export async function discardChanges(
     unstage
   )
   if (!unstaged.ok) return unstaged
-  for (const path of remove) {
-    const full = insideRoot(ctx, path)
-    await assertParentInsideRoot(ctx, full, path)
-    await rm(full, { force: true, recursive: true })
-  }
+  for (const path of remove) await removeInside(ctx, path)
   const restored = await runWithPaths(
     ctx,
     ['restore', '--source=HEAD', '--staged', '--worktree'],
     restore
   )
   if (!restored.ok) return restored
-  return ok()
+  return ok({ checkpoint: checkpoint.id })
 }
 
 export async function discardLines(
   ctx: RepoContext,
   input: RequestInput<'changes.discardLines'>
-): Promise<OpResult> {
+): Promise<RequestOutput<'changes.discardLines'>> {
   const { file } = input
   insideRoot(ctx, file.path)
   if (file.kind === 'deleted') throw hostError('invalid_params', 'Restore the whole file instead')
   if (!Array.isArray(input.lines)) throw hostError('invalid_params', 'Bad line list')
   const built = await selectionPatch(ctx, file, input.hash, input.lines, 'discard')
   if ('ok' in built) return built
-  if (!built.patch) return ok()
+  if (!built.patch) return ok(null)
+  const checkpoint = await createCheckpoint(ctx, {
+    kind: 'discard',
+    label: `Before discarding lines in ${describePaths([file.path])}`,
+    include: [file.path]
+  })
   const applied = await runOp(ctx, ['apply', '--reverse', '--whitespace=nowarn', '-'], {
     stdin: built.patch
   })
@@ -350,7 +356,7 @@ export async function discardLines(
       await ctx.git.run(['reset', '-q', 'HEAD', '--', file.path], { literalPaths: true })
     }
   }
-  return ok()
+  return ok({ checkpoint: checkpoint.id })
 }
 
 export async function ignorePattern(
