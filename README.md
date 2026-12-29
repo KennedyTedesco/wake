@@ -12,7 +12,7 @@ When coding agents edit dozens of files in your workspace, you still need to rea
 
 ## Install
 
-Wake requires Orca 1.4.260 or later.
+Wake requires Orca 1.4.291 or later.
 
 Install from the [Orca plugin directory](https://orca.dev/plugins/kennedytedesco.wake?catalog=community), or run this command in a terminal:
 

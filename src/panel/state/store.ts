@@ -15,6 +15,7 @@ import type { RequestInput, RequestName, RequestOutput } from '../../shared/prot
 import { operation, request, setActiveRepoRoot } from '../lib/bridge'
 import { splitPath } from '../lib/format'
 import { loadPrefs, PREFS_KEY, type Prefs, savePrefs } from '../lib/prefs'
+import { type Draft, decodeDraft, draftKey, EMPTY_DRAFT, loadDraft, saveDraft } from './draft'
 
 /** Which part of a changed file goes into the next commit. */
 export type Inclusion =
@@ -96,7 +97,7 @@ export type State = {
   tab: Tab
   changesFocus: ChangesFocus
   inclusions: Record<string, Inclusion>
-  draft: { summary: string; description: string; amend: boolean }
+  draft: Draft
   committing: boolean
   undoing: boolean
   /** An agent is drafting the commit message. */
@@ -139,7 +140,7 @@ export const useStore = create<State>(() => ({
   tab: 'changes',
   changesFocus: null,
   inclusions: {},
-  draft: { summary: '', description: '', amend: false },
+  draft: EMPTY_DRAFT,
   committing: false,
   undoing: false,
   drafting: false,
@@ -161,6 +162,19 @@ window.addEventListener('storage', (event) => {
 
 const set = useStore.setState
 const get = useStore.getState
+
+useStore.subscribe((state, previous) => {
+  if (state.draft === previous.draft) return
+  const repo = readyRepo(state)
+  if (repo) saveDraft(repo.root, state.draft, repo.lastCommit?.sha ?? null)
+})
+
+// The other page (sidebar or tab) wrote the draft of this repository.
+window.addEventListener('storage', (event) => {
+  const repo = readyRepo()
+  if (!repo || event.key !== draftKey(repo.root) || get().committing) return
+  set({ draft: decodeDraft(event.newValue, repo.lastCommit?.sha ?? null) })
+})
 
 export function readyRepo(state: State = get()): RepoSnapshot | null {
   return state.repoState?.kind === 'ready' ? state.repoState.repo : null
@@ -233,7 +247,7 @@ function applyRepoState(next: RepoState): void {
       : {
           history: initialHistory,
           review: initialReview,
-          draft: { summary: '', description: '', amend: false },
+          draft: repo ? loadDraft(repo.root, repo.lastCommit?.sha ?? null) : EMPTY_DRAFT,
           dialog: null,
           sync: null,
           committing: false,
@@ -434,7 +448,7 @@ export async function commit(): Promise<void> {
   }
   // Keep unchecked files excluded for the next commit; reset only the files that went into this one.
   set((current) => ({
-    draft: { summary: '', description: '', amend: false },
+    draft: EMPTY_DRAFT,
     inclusions: Object.fromEntries(
       Object.entries(current.inclusions).map(([path, inc]): [string, Inclusion] => [
         path,

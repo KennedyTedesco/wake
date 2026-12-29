@@ -1,6 +1,6 @@
 # Contributing to Wake
 
-You need Node.js 22 or later, pnpm, git, and Orca 1.4.260 or later.
+You need Node.js 22 or later, pnpm, git, and Orca 1.4.291 or later.
 
 ## Run it
 

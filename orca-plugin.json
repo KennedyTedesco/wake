@@ -14,7 +14,7 @@
   "repository": "https://github.com/KennedyTedesco/wake",
   "icon": "docs/images/icon.png",
   "engines": {
-    "orca": ">=1.4.260"
+    "orca": ">=1.4.291"
   },
   "pluginApi": 1,
   "main": "src/worker/main.ts",
@@ -24,7 +24,8 @@
         "id": "git",
         "title": "Wake",
         "icon": "branch",
-        "entry": "dist/panel/index.html"
+        "entry": "dist/panel/index.html",
+        "whenHidden": "keep"
       }
     ],
     "customEditors": [
