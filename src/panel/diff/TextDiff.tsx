@@ -6,7 +6,7 @@ import {
   MessageSquarePlus,
   MoveRight,
   Plus,
-  RotateCcw
+  Undo2
 } from 'lucide-react'
 import {
   type KeyboardEvent,
@@ -28,6 +28,7 @@ import {
   sourceKey,
   useNotes
 } from '../state/notes'
+import { Checkbox } from '../ui/Checkbox'
 import { Code } from './Code'
 import { intralineRanges, type Range } from './intraline'
 import { findMoves, type Move } from './moved'
@@ -805,7 +806,7 @@ function NoteButton({
       type="button"
       className="note-add"
       tabIndex={-1}
-      title="Add a note for the agent (drag to pick more lines)"
+      data-tip="Add a note for the agent (drag to pick more lines)"
       aria-label="Add a note on this line"
       onMouseDown={(event) => {
         if (event.button !== 0) return
@@ -842,7 +843,7 @@ function MoveTag({
     <button
       type="button"
       className="move-tag"
-      title={`Show line ${move.otherLine}`}
+      data-tip={`Show line ${move.otherLine}`}
       onClick={() => onJump(line.type === 'del' ? 'new' : 'old', move.otherLine)}
     >
       <MoveRight size={11} />
@@ -888,7 +889,7 @@ const UnifiedLine = memo(function UnifiedLine({
       <span
         className="gutter"
         data-clickable={(selectable && changed) || undefined}
-        title={
+        data-tip={
           selectable && changed
             ? selected
               ? 'Exclude this line from the commit (Shift+click for a range)'
@@ -920,7 +921,7 @@ const UnifiedLine = memo(function UnifiedLine({
       />
       <MoveTag line={line} move={move} onJump={onJump} />
       {line.noNewline ? (
-        <span className="eof" title="No newline at end of file">
+        <span className="eof" data-tip="No newline at end of file">
           ⏎̸
         </span>
       ) : null}
@@ -1007,7 +1008,7 @@ const SplitLine = memo(function SplitLine({
         <span
           className="gutter"
           data-clickable={(selection && changed) || undefined}
-          title={
+          data-tip={
             selection && changed
               ? selected
                 ? 'Exclude this line from the commit (Shift+click for a range)'
@@ -1033,7 +1034,7 @@ const SplitLine = memo(function SplitLine({
         />
         <MoveTag line={line} move={move} onJump={onJump} />
         {line.noNewline ? (
-          <span className="eof" title="No newline at end of file">
+          <span className="eof" data-tip="No newline at end of file">
             ⏎̸
           </span>
         ) : null}
@@ -1078,7 +1079,7 @@ function HunkHeader({
             <button
               type="button"
               className="expand"
-              title={`Show ${hidden} hidden lines`}
+              data-tip={`Show ${hidden} hidden lines`}
               aria-label={`Show ${hidden} hidden lines`}
               onClick={() => onExpand(gap, 'all')}
             >
@@ -1090,7 +1091,7 @@ function HunkHeader({
                 <button
                   type="button"
                   className="expand"
-                  title="Show more lines below"
+                  data-tip="Show more lines below"
                   aria-label="Show more lines below"
                   onClick={() => onExpand(gap, 'down')}
                 >
@@ -1101,7 +1102,7 @@ function HunkHeader({
                 <button
                   type="button"
                   className="expand"
-                  title="Show more lines above"
+                  data-tip="Show more lines above"
                   aria-label="Show more lines above"
                   onClick={() => onExpand(gap, 'up')}
                 >
@@ -1113,32 +1114,35 @@ function HunkHeader({
         ) : null}
       </span>
       {selection && hunk ? (
-        <button
-          type="button"
-          className="hunk-toggle"
-          data-state={state}
-          onClick={() => selection.set(ordinals, state !== 'on')}
-          title={
+        <Checkbox
+          state={state}
+          label={
             state === 'on' ? 'Exclude this hunk from the commit' : 'Include this hunk in the commit'
           }
-        >
-          {state === 'on' ? 'Included' : state === 'off' ? 'Excluded' : 'Partly included'}
-        </button>
+          onChange={(next) => selection.set(ordinals, next)}
+        />
       ) : null}
-      <span className="hunk-text">
-        {hunk
-          ? `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@ ${hunk.section}`
-          : `${hidden} more unchanged ${hidden === 1 ? 'line' : 'lines'}`}
-      </span>
+      {hunk ? (
+        <span className="hunk-text">
+          <span className="hunk-range">
+            @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
+          </span>
+          {hunk.section ? <span className="hunk-section">{hunk.section}</span> : null}
+        </span>
+      ) : (
+        <span className="hunk-text">
+          {hidden} more unchanged {hidden === 1 ? 'line' : 'lines'}
+        </span>
+      )}
       {onDiscardHunk && hunk && ordinals.length > 0 ? (
         <button
           type="button"
           className="hunk-discard"
-          title="Discard this hunk's changes"
+          data-tip="Discard this hunk's changes"
           aria-label="Discard this hunk"
           onClick={() => onDiscardHunk(ordinals)}
         >
-          <RotateCcw size={11} />
+          <Undo2 size={11} />
           Discard
         </button>
       ) : null}

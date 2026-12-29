@@ -71,7 +71,7 @@ export function ReviewList({ repo, narrow }: { repo: RepoSnapshot; narrow: boole
         <button
           type="button"
           className="icon-button"
-          title="Save a checkpoint of the working tree now"
+          data-tip="Save a checkpoint of the working tree now"
           aria-label="Save a checkpoint"
           onClick={() => void saveCheckpoint()}
         >

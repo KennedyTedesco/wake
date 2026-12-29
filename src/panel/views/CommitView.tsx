@@ -105,18 +105,18 @@ export function CommitView({ repo, leading }: { repo: RepoSnapshot; leading: Rea
       </div>
       {body ? <CommitBody key={commit.sha} body={body} /> : null}
       <div className="commit-facts">
-        <span className="commit-author" title={coAuthorTitle || undefined}>
+        <span className="commit-author" data-tip={coAuthorTitle || undefined}>
           <Avatar name={commit.authorName} />
           <span>
             <strong>{commit.authorName}</strong>
             {coAuthors.length > 0 ? ` and ${plural(coAuthors.length, 'co-author')}` : ''}
           </span>
         </span>
-        <span title={fullDate(commit.authorDate)}>{timeAgo(commit.authorDate)}</span>
+        <span data-tip={fullDate(commit.authorDate)}>{timeAgo(commit.authorDate)}</span>
         <button
           type="button"
           className="sha"
-          title="Copy the full SHA"
+          data-tip="Copy the full SHA"
           onClick={() => copyText(commit.sha) && toast('SHA copied')}
         >
           {commit.shortSha}
@@ -127,7 +127,7 @@ export function CommitView({ repo, leading }: { repo: RepoSnapshot; leading: Rea
             key={`${ref.kind}:${ref.label}`}
             className="tag"
             data-tone={ref.kind === 'head' ? 'accent' : undefined}
-            title={ref.label}
+            data-tip={ref.label}
           >
             {ref.kind === 'tag' ? (
               <Tag size={10} aria-hidden />

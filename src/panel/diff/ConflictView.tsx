@@ -121,7 +121,7 @@ export function ConflictView({ path, diff }: Props) {
             <div className="segmented" role="group" aria-label="Conflict navigation">
               <button
                 type="button"
-                title="Previous conflict"
+                data-tip="Previous conflict"
                 aria-label="Previous conflict"
                 onClick={() => jumpConflict(-1)}
               >
@@ -129,7 +129,7 @@ export function ConflictView({ path, diff }: Props) {
               </button>
               <button
                 type="button"
-                title="Next conflict"
+                data-tip="Next conflict"
                 aria-label="Next conflict"
                 onClick={() => jumpConflict(1)}
               >

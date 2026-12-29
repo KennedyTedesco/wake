@@ -53,16 +53,19 @@ export function NotesButton() {
   return (
     <button
       type="button"
-      className="tab tab-notes"
-      data-open={open || undefined}
-      data-empty={count === 0 || undefined}
+      className="icon-button tabs-action"
+      aria-pressed={open}
       aria-expanded={open}
-      title={`${label} (${shortcut})`}
+      data-tip={`${label} (${shortcut})`}
       aria-label={label}
       onClick={() => setTrayOpen(!open)}
     >
       <MessageSquareText size={14} />
-      {count > 0 ? <span className="count">{count}</span> : null}
+      {count > 0 ? (
+        <span className="count" data-tone="accent">
+          {count}
+        </span>
+      ) : null}
     </button>
   )
 }
@@ -260,7 +263,7 @@ export function NotesTray({ dock }: { dock: boolean }) {
           type="button"
           className="icon-button"
           aria-label="Close"
-          title="Close (Esc)"
+          data-tip="Close (Esc)"
           onClick={() => setTrayOpen(false)}
         >
           <X size={15} />
@@ -297,7 +300,7 @@ export function NotesTray({ dock }: { dock: boolean }) {
           <button
             type="button"
             className="icon-button"
-            title="Look for agents again"
+            data-tip="Look for agents again"
             aria-label="Look for agents again"
             onClick={() => void loadTargets()}
           >
@@ -349,7 +352,7 @@ export function NotesTray({ dock }: { dock: boolean }) {
         {chosen ? (
           <label
             className="notes-submit"
-            title="Off: the notes wait in the agent's prompt, so you can add to them before you press Enter"
+            data-tip="Off: the notes wait in the agent's prompt, so you can add to them before you press Enter"
           >
             <input
               type="checkbox"
@@ -366,7 +369,7 @@ export function NotesTray({ dock }: { dock: boolean }) {
             className="button"
             disabled={ordered.length === 0}
             onClick={clear}
-            title="Remove every note"
+            data-tip="Remove every note"
             aria-label="Remove every note"
           >
             <Trash2 size={13} />
@@ -445,7 +448,7 @@ function TrayNote({ note, dock }: { note: ReviewNote; dock: boolean }) {
         <button
           type="button"
           className="tray-note-where"
-          title="Show it in the diff"
+          data-tip="Show it in the diff"
           onClick={() => goTo(note, dock)}
         >
           {anchorLabel(note.anchor)}
@@ -455,7 +458,7 @@ function TrayNote({ note, dock }: { note: ReviewNote; dock: boolean }) {
           <button
             type="button"
             className="icon-button"
-            title="Edit the note"
+            data-tip="Edit the note"
             aria-label="Edit the note"
             onClick={() => {
               setBody(note.body)
@@ -467,7 +470,7 @@ function TrayNote({ note, dock }: { note: ReviewNote; dock: boolean }) {
           <button
             type="button"
             className="icon-button"
-            title="Remove the note"
+            data-tip="Remove the note"
             aria-label="Remove the note"
             onClick={() => deleteNote(note.id)}
           >

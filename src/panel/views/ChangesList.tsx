@@ -202,7 +202,7 @@ export function ChangesList({ repo, narrow }: { repo: RepoSnapshot; narrow: bool
             <button
               type="button"
               aria-pressed={view === 'tree'}
-              title="Show as a tree"
+              data-tip="Show as a tree"
               aria-label="Show as a tree"
               onClick={() => updatePrefs({ changesView: 'tree' })}
             >
@@ -211,7 +211,7 @@ export function ChangesList({ repo, narrow }: { repo: RepoSnapshot; narrow: bool
             <button
               type="button"
               aria-pressed={view === 'list'}
-              title="Show as a list"
+              data-tip="Show as a list"
               aria-label="Show as a list"
               onClick={() => updatePrefs({ changesView: 'list' })}
             >
@@ -450,7 +450,7 @@ function FileRows({
         {items.map((item) => {
           const row = rows[item.index]
           if (!row) return null
-          const indent = { paddingInlineStart: `${10 + row.depth * 14}px` }
+          const lead = { '--depth': row.depth } as React.CSSProperties
           if (row.kind === 'dir') {
             const state = groupState(row.files, inclusions)
             return (
@@ -460,7 +460,7 @@ function FileRows({
                 tabIndex={-1}
                 aria-expanded={row.open}
                 className="file-row folder-row"
-                style={{ transform: `translateY(${item.start}px)`, ...indent }}
+                style={{ transform: `translateY(${item.start}px)` }}
                 onClick={() => toggleFolder(row.path)}
                 onKeyDown={undefined}
                 onContextMenu={contextMenu(() => folderMenu(row, collapseAll, expandAll))}
@@ -471,12 +471,14 @@ function FileRows({
                   label={state === 'on' ? `Exclude ${row.path}` : `Include ${row.path}`}
                   onChange={(include) => setGroupIncluded(row.files, include)}
                 />
-                {row.open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                <span className="tree-lead" style={lead}>
+                  {row.open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </span>
                 <span className="folder-name">{row.name}</span>
                 <button
                   type="button"
                   className="icon-button row-discard"
-                  title={`Discard changes in ${row.name}…`}
+                  data-tip={`Discard changes in ${row.name}…`}
                   aria-label={`Discard changes in ${row.path}`}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -503,10 +505,7 @@ function FileRows({
             'aria-selected': item.index === focusedIndex,
             'data-excluded': state === 'off' || undefined,
             className: 'file-row',
-            style: {
-              transform: `translateY(${item.start}px)`,
-              ...(isTree ? { paddingInlineStart: `${10 + row.depth * 14 + 19}px` } : {})
-            },
+            style: { transform: `translateY(${item.start}px)` },
             onClick: () => focusChanges({ kind: 'file', path: file.path }),
             onKeyDown: undefined,
             onContextMenu: contextMenu(() => fileMenu(file, repo)),
@@ -526,19 +525,22 @@ function FileRows({
                 }
               />
               {isTree ? (
-                <span className="path-label">
-                  <span className="path-name" data-kind={file.kind}>
-                    {name}
+                <>
+                  <span className="tree-lead" style={lead} />
+                  <span className="path-label">
+                    <span className="path-name" data-kind={file.kind}>
+                      {name}
+                    </span>
+                    {oldLabel ? <span className="path-dir">← {oldLabel}</span> : null}
                   </span>
-                  {oldLabel ? <span className="path-dir">← {oldLabel}</span> : null}
-                </span>
+                </>
               ) : (
                 <PathLabel path={file.path} oldPath={file.oldPath} kind={file.kind} />
               )}
               {inc?.kind === 'lines' && inc.lines.length > 0 && inc.lines.length < inc.total ? (
                 <span
                   className="partial-count"
-                  title={`${inc.lines.length} of ${inc.total} changed lines included`}
+                  data-tip={`${inc.lines.length} of ${inc.total} changed lines included`}
                 >
                   {inc.lines.length}/{inc.total}
                 </span>
@@ -546,7 +548,7 @@ function FileRows({
               <button
                 type="button"
                 className="icon-button row-discard"
-                title={`Discard changes in ${name}…`}
+                data-tip={`Discard changes in ${name}…`}
                 aria-label={`Discard changes in ${file.path}`}
                 onClick={(event) => {
                   event.stopPropagation()

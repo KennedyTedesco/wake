@@ -397,7 +397,7 @@ export function BranchMenu({ repo, anchorRef, anchorX, onClose }: Props) {
                     className="icon-button branch-more"
                     aria-label={`Actions for ${branch.name}`}
                     aria-haspopup="menu"
-                    title="Branch actions"
+                    data-tip="Branch actions"
                     onClick={(event) => {
                       event.stopPropagation()
                       openMenuBelow(event.currentTarget, branchMenu(branch))

@@ -33,6 +33,7 @@ import {
   updatePrefs,
   useStore
 } from '../state/store'
+import { DiffStat } from '../ui/DiffStat'
 import { openMenuBelow } from '../ui/Menu'
 import { PathLabel } from '../ui/PathLabel'
 import { ConflictView } from './ConflictView'
@@ -177,16 +178,11 @@ function DiffHeader({
       <div className="diff-title" title={oldPath ? `${oldPath} → ${path}` : path}>
         <PathLabel path={path} oldPath={oldPath} />
       </div>
-      {patch && (patch.additions > 0 || patch.deletions > 0) ? (
-        <span className="diff-stats">
-          {patch.additions > 0 ? <span className="stat-add">+{patch.additions}</span> : null}
-          {patch.deletions > 0 ? <span className="stat-del">−{patch.deletions}</span> : null}
-        </span>
-      ) : null}
+      {patch ? <DiffStat additions={patch.additions} deletions={patch.deletions} blocks /> : null}
       <button
         type="button"
         className="icon-button"
-        title="Add a note on this file for the agent (or click + on a line)"
+        data-tip="Add a note on this file for the agent (or click + on a line)"
         aria-label="Add a note on this file"
         onClick={() => startDraft({ source: noteSourceOf(source), path, anchor: { kind: 'file' } })}
       >
@@ -196,7 +192,7 @@ function DiffHeader({
         <button
           type="button"
           className="icon-button diff-discard diff-ctl-secondary"
-          title="Discard file changes…"
+          data-tip="Discard file changes…"
           aria-label="Discard file changes"
           onClick={() => promptDiscardFiles([source.file])}
         >
@@ -207,7 +203,7 @@ function DiffHeader({
         <div className="segmented" role="group" aria-label="Changes">
           <button
             type="button"
-            title="Previous change (p)"
+            data-tip="Previous change (p)"
             aria-label="Previous change"
             onClick={() => navigator.current?.previous()}
           >
@@ -215,7 +211,7 @@ function DiffHeader({
           </button>
           <button
             type="button"
-            title="Next change (n)"
+            data-tip="Next change (n)"
             aria-label="Next change"
             onClick={() => navigator.current?.next()}
           >
@@ -229,7 +225,7 @@ function DiffHeader({
             <button
               type="button"
               aria-pressed={prefs.diffLayout === 'unified'}
-              title="Unified"
+              data-tip="Unified"
               aria-label="Unified diff"
               onClick={() => updatePrefs({ diffLayout: 'unified' })}
             >
@@ -238,7 +234,7 @@ function DiffHeader({
             <button
               type="button"
               aria-pressed={prefs.diffLayout === 'split'}
-              title="Side by side"
+              data-tip="Side by side"
               aria-label="Side-by-side diff"
               onClick={() => updatePrefs({ diffLayout: 'split' })}
             >
@@ -249,7 +245,7 @@ function DiffHeader({
             type="button"
             className="icon-button diff-ctl-secondary"
             aria-pressed={prefs.fullFile}
-            title={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
+            data-tip={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
             aria-label={prefs.fullFile ? 'Show only the changes' : 'Show the whole file'}
             onClick={() => updatePrefs({ fullFile: !prefs.fullFile })}
           >
@@ -259,7 +255,7 @@ function DiffHeader({
             type="button"
             className="icon-button diff-ctl-secondary"
             aria-pressed={prefs.wrapLines}
-            title={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
+            data-tip={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
             aria-label={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
             onClick={() => updatePrefs({ wrapLines: !prefs.wrapLines })}
           >
@@ -271,7 +267,7 @@ function DiffHeader({
         type="button"
         className="icon-button"
         data-active={prefs.ignoreWhitespace || undefined}
-        title={
+        data-tip={
           prefs.ignoreWhitespace ? 'More diff options (whitespace hidden)' : 'More diff options'
         }
         aria-label="More diff options"

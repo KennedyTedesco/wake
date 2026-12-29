@@ -5,9 +5,9 @@
   --diff-del-bg: color-mix(in oklch, var(--red) 10%, var(--bg));
   --diff-del-word: color-mix(in oklch, var(--red) 25%, var(--bg));
   --diff-del-gutter: color-mix(in oklch, var(--red) 18%, var(--bg));
-  --diff-hunk-bg: color-mix(in oklch, var(--blue) 8%, var(--bg));
-  --diff-select: var(--blue);
-  --diff-selected-gutter: color-mix(in oklch, var(--blue) 18%, var(--bg));
+  --diff-hunk-bg: var(--surface);
+  --diff-select: var(--accent);
+  --diff-selected-gutter: color-mix(in oklch, var(--accent) 13%, var(--bg));
   --diff-selected-gutter-fg: var(--blue);
   --diff-line: 20px;
   --diff-move: var(--purple);
@@ -27,8 +27,8 @@ html.dark {
   --diff-del-bg: color-mix(in oklch, var(--red) 12%, var(--bg));
   --diff-del-word: color-mix(in oklch, var(--red) 30%, var(--bg));
   --diff-del-gutter: color-mix(in oklch, var(--red) 21%, var(--bg));
-  --diff-selected-gutter: color-mix(in oklch, var(--blue) 26%, var(--bg));
-  --diff-selected-gutter-fg: oklch(0.92 0.04 250);
+  --diff-selected-gutter: color-mix(in oklch, var(--accent) 22%, var(--bg));
+  --diff-selected-gutter-fg: oklch(0.9 0.05 250);
   --diff-move-bg: color-mix(in oklch, var(--diff-move) 13%, var(--bg));
   --diff-move-gutter: color-mix(in oklch, var(--diff-move) 24%, var(--bg));
   --note: oklch(0.8 0.15 80);
@@ -49,10 +49,16 @@ html.dark {
   display: flex;
   align-items: center;
   gap: 8px;
-  block-size: 38px;
-  padding-inline: 10px 6px;
+  block-size: 36px;
+  padding-inline: 12px 6px;
   border-block-end: 1px solid var(--border);
   flex: none;
+}
+
+@container (max-width: 520px) {
+  .diff-header .stat-blocks {
+    display: none;
+  }
 }
 
 @container (max-width: 390px) {
@@ -96,10 +102,39 @@ html.dark {
 
 .diff-stats {
   display: inline-flex;
+  align-items: center;
   gap: 6px;
   font-family: var(--mono);
   font-size: var(--text-xs);
+  font-weight: 500;
   flex: none;
+}
+
+/* Five squares: how the added lines compare with the removed ones. */
+.stat-blocks {
+  display: inline-flex;
+  gap: 1.5px;
+}
+
+.stat-blocks > i {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 1.5px;
+  background: var(--pressed);
+}
+
+.stat-blocks > [data-kind="add"] {
+  background: var(--green);
+}
+
+.stat-blocks > [data-kind="del"] {
+  background: var(--red);
+}
+
+.diff-skeleton {
+  display: grid;
+  gap: 12px;
+  padding: 16px 16px 18px 64px;
 }
 
 .diff-body {
@@ -234,8 +269,7 @@ html.dark {
 .diff-scroll[data-selectable] [data-selected] > .gutter {
   background: var(--diff-selected-gutter);
   color: var(--diff-selected-gutter-fg);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--diff-select);
+  box-shadow: inset 2px 0 0 var(--diff-select);
 }
 
 .diff-scroll[data-selectable] .dl:not([data-selected])[data-type="add"],
@@ -247,7 +281,7 @@ html.dark {
 
 @media (hover: hover) and (pointer: fine) {
   .diff-scroll[data-selectable] .gutter[data-clickable]:hover {
-    box-shadow: inset 3px 0 0 color-mix(in oklch, var(--diff-select) 60%, transparent);
+    box-shadow: inset 2px 0 0 color-mix(in oklch, var(--diff-select) 60%, transparent);
   }
 }
 
@@ -378,11 +412,16 @@ html.dark .tok {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-block-size: 26px;
+  min-block-size: 28px;
   background: var(--diff-hunk-bg);
   color: var(--muted-fg);
   font-size: var(--text-xs);
-  border-block: 1px solid color-mix(in oklch, var(--blue) 14%, transparent);
+  border-block: 1px solid var(--line);
+}
+
+.diff-row:first-child > .hunk,
+.diff-window > :first-child > .hunk {
+  border-block-start-color: transparent;
 }
 
 .hunk-gutter {
@@ -395,7 +434,7 @@ html.dark .tok {
   inline-size: 11ch;
   align-self: stretch;
   flex: none;
-  background: color-mix(in oklch, var(--blue) 14%, var(--bg));
+  background: var(--diff-hunk-bg);
 }
 
 :is(.diff-scroll, .diff-inline)[data-layout="split"] .hunk-gutter {
@@ -405,12 +444,15 @@ html.dark .tok {
 .expand {
   display: grid;
   place-items: center;
-  inline-size: 26px;
-  block-size: 22px;
+  inline-size: 24px;
+  block-size: 20px;
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--muted-fg);
+  transition:
+    background-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
 }
 
 .expand:active {
@@ -419,44 +461,29 @@ html.dark .tok {
 
 @media (hover: hover) and (pointer: fine) {
   .expand:hover {
-    background: color-mix(in oklch, var(--blue) 25%, transparent);
+    background: var(--hover);
     color: var(--fg);
   }
 }
 
 .hunk-text {
   flex: 1;
+  display: flex;
+  gap: 1.5ch;
   white-space: pre;
   overflow: clip;
-  text-overflow: ellipsis;
   min-inline-size: 0;
 }
 
-.hunk-toggle {
+.hunk-range {
   flex: none;
-  block-size: 18px;
-  padding-inline: 6px;
-  border: 1px solid color-mix(in oklch, var(--diff-select) 45%, transparent);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--diff-select);
-  font-family: var(--font);
-  font-size: 10.5px;
-  font-weight: 600;
+  color: color-mix(in oklch, var(--muted-fg) 72%, transparent);
 }
 
-.hunk-toggle[data-state="on"] {
-  background: var(--diff-select);
-  color: oklch(0.99 0 none);
-}
-
-.hunk-toggle[data-state="off"] {
-  color: var(--muted-fg);
-  border-color: var(--border);
-}
-
-.hunk-toggle:active {
-  scale: 0.96;
+.hunk-section {
+  min-inline-size: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
 }
 
 .hunk-discard {
@@ -464,27 +491,36 @@ html.dark .tok {
   align-items: center;
   gap: 4px;
   flex: none;
-  block-size: 18px;
+  block-size: 20px;
   margin-inline-end: 8px;
   padding-inline: 6px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--muted-fg);
   font-family: var(--font);
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
-  opacity: 0.72;
+  opacity: 0;
+  transition:
+    background-color 120ms var(--ease-out),
+    color 120ms var(--ease-out),
+    opacity 120ms var(--ease-out);
 }
 
 .hunk-discard:focus-visible {
   opacity: 1;
-  color: var(--red);
-  border-color: color-mix(in oklch, var(--red) 40%, transparent);
 }
 
 .hunk-discard:active {
   scale: 0.96;
+}
+
+/* Without a pointer that hovers, the button has to show at all times. */
+@media not ((hover: hover) and (pointer: fine)) {
+  .hunk-discard {
+    opacity: 1;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -493,8 +529,7 @@ html.dark .tok {
   }
   .hunk-discard:hover {
     color: var(--red);
-    background: color-mix(in oklch, var(--red) 12%, transparent);
-    border-color: color-mix(in oklch, var(--red) 35%, transparent);
+    background: color-mix(in oklch, var(--red) 13%, transparent);
   }
 }
 

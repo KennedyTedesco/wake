@@ -304,7 +304,11 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
                   className="commit-row loading"
                   style={{ transform: `translateY(${item.start}px)` }}
                 >
-                  <span className="spinner" />
+                  <span className="avatar skeleton" />
+                  <div className="commit-main">
+                    <span className="skeleton" style={{ inlineSize: '72%' }} />
+                    <span className="skeleton" style={{ inlineSize: '40%' }} />
+                  </div>
                 </div>
               )
             }
@@ -324,37 +328,50 @@ export function HistoryList({ repo }: { repo: RepoSnapshot }) {
               >
                 <Avatar name={commit.authorName} />
                 <div className="commit-main">
-                  <span className="commit-summary">{commit.summary || '(no message)'}</span>
-                  <span className="commit-meta">
-                    {commit.authorName} · {timeAgo(commit.authorDate)}
+                  <span className="commit-top">
+                    <span className="commit-summary">{commit.summary || '(no message)'}</span>
+                    {commit.unpushed ? (
+                      <span
+                        className="unpushed"
+                        role="img"
+                        data-tip="Not pushed yet"
+                        aria-label="Not pushed yet"
+                      >
+                        <ArrowUp size={12} strokeWidth={2.5} aria-hidden />
+                      </span>
+                    ) : null}
                   </span>
-                </div>
-                <div className="commit-side">
-                  {refs.slice(0, 2).map((ref) => (
-                    <span
-                      key={`${ref.kind}:${ref.label}`}
-                      className="tag"
-                      data-tone={ref.kind === 'head' ? 'accent' : undefined}
-                      title={ref.label}
-                    >
-                      {ref.kind === 'tag' ? (
-                        <Tag size={10} aria-hidden />
-                      ) : ref.kind === 'head' || ref.kind === 'branch' ? (
-                        <GitBranch size={10} aria-hidden />
-                      ) : null}
-                      <span>{ref.label}</span>
+                  <span className="commit-meta">
+                    <span className="commit-byline">
+                      {commit.authorName} · {timeAgo(commit.authorDate)}
                     </span>
-                  ))}
-                  {commit.unpushed ? (
-                    <span
-                      className="unpushed"
-                      role="img"
-                      title="Not pushed yet"
-                      aria-label="Not pushed yet"
-                    >
-                      <ArrowUp size={12} aria-hidden />
-                    </span>
-                  ) : null}
+                    {refs.slice(0, 2).map((ref) => (
+                      <span
+                        key={`${ref.kind}:${ref.label}`}
+                        className="tag"
+                        data-tone={ref.kind === 'head' ? 'accent' : undefined}
+                        data-tip={ref.label}
+                      >
+                        {ref.kind === 'tag' ? (
+                          <Tag size={10} aria-hidden />
+                        ) : ref.kind === 'head' || ref.kind === 'branch' ? (
+                          <GitBranch size={10} aria-hidden />
+                        ) : null}
+                        <span>{ref.label}</span>
+                      </span>
+                    ))}
+                    {refs.length > 2 ? (
+                      <span
+                        className="tag"
+                        data-tip={refs
+                          .slice(2)
+                          .map((ref) => ref.label)
+                          .join(', ')}
+                      >
+                        +{refs.length - 2}
+                      </span>
+                    ) : null}
+                  </span>
                 </div>
               </div>
             )

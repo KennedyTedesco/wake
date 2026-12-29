@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import {
   type PointerEvent as ReactPointerEvent,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -41,11 +42,13 @@ import { openViewed } from './state/viewed'
 import { DialogHost } from './ui/DialogHost'
 import { closeMenu, isMenuOpen, MenuHost } from './ui/Menu'
 import { Toasts } from './ui/Toasts'
+import { TooltipHost } from './ui/Tooltip'
 import { ChangesDetail } from './views/ChangesDetail'
 import { ChangesList } from './views/ChangesList'
 import { CommitView } from './views/CommitView'
 import { HistoryList } from './views/HistoryList'
 import { NotesButton, NotesTray } from './views/NotesTray'
+import { Palette } from './views/Palette'
 import { ReviewDetail } from './views/ReviewDetail'
 import { ReviewList } from './views/ReviewList'
 import { Toolbar } from './views/Toolbar'
@@ -145,6 +148,7 @@ export function App() {
       <MenuHost />
       <DialogHost />
       <Toasts />
+      <TooltipHost />
     </>
   )
 }
@@ -188,6 +192,9 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
   const sidebarWidth = useStore((state) => state.prefs.sidebarWidth)
   const sidebarCollapsed = useStore((state) => state.prefs.sidebarCollapsed)
   const [branchesOpen, setBranchesOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const openBranches = useCallback(() => setBranchesOpen(true), [])
+  const closePalette = useCallback(() => setPaletteOpen(false), [])
   const main = useRef<HTMLDivElement>(null)
   const width = useContainerWidth(main)
   const wide = width >= WIDE_LAYOUT_MIN
@@ -198,7 +205,8 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
+      // The palette is a modal dialog: it takes Escape and every other key itself.
+      if (event.defaultPrevented || paletteOpen) return
       const target = event.target
       const inEditable =
         target instanceof HTMLElement &&
@@ -253,6 +261,12 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
           setBranchesOpen((open) => !open)
           return
         }
+        if (event.key.toLowerCase() === 'k') {
+          event.preventDefault()
+          setBranchesOpen(false)
+          setPaletteOpen(true)
+          return
+        }
         if (event.key === '\\' && wide) {
           event.preventDefault()
           updatePrefs({ sidebarCollapsed: !useStore.getState().prefs.sidebarCollapsed })
@@ -275,14 +289,14 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [branchesOpen, wide])
+  }, [branchesOpen, paletteOpen, wide])
 
   const back = wide ? null : (
     <button
       type="button"
       className="icon-button back"
       aria-label="Back to the list"
-      title="Back to the list (Esc)"
+      data-tip="Back to the list (Esc)"
       onClick={closeDetail}
     >
       <ArrowLeft size={15} />
@@ -292,7 +306,15 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
 
   return (
     <div className="app">
-      <Toolbar repo={repo} branchesOpen={branchesOpen} setBranchesOpen={setBranchesOpen} />
+      <Toolbar
+        repo={repo}
+        branchesOpen={branchesOpen}
+        setBranchesOpen={setBranchesOpen}
+        onOpenPalette={() => setPaletteOpen(true)}
+      />
+      {paletteOpen ? (
+        <Palette repo={repo} onClose={closePalette} openBranches={openBranches} />
+      ) : null}
       <div
         ref={main}
         className="main"
@@ -330,7 +352,7 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
                     aria-selected={tab === item.id}
                     aria-controls={`panel-${item.id}`}
                     tabIndex={tab === item.id ? 0 : -1}
-                    title={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
+                    data-tip={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
                     onClick={() => setTab(item.id)}
                   >
                     <span className="tab-label">{item.label}</span>
@@ -346,8 +368,8 @@ function Shell({ repo }: { repo: RepoSnapshot }) {
               {wide ? (
                 <button
                   type="button"
-                  className="tab tab-fold"
-                  title={`Hide the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
+                  className="icon-button tabs-action"
+                  data-tip={`Hide the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
                   aria-label="Hide the list"
                   onClick={() => updatePrefs({ sidebarCollapsed: true })}
                 >
@@ -456,7 +478,7 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
       <button
         type="button"
         className="rail-button"
-        title={`Show the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
+        data-tip={`Show the list (${modShortcut('⌘\\', 'Ctrl+\\')})`}
         aria-label="Show the list"
         onClick={() => updatePrefs({ sidebarCollapsed: false })}
       >
@@ -468,7 +490,7 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
           type="button"
           className="rail-button"
           aria-current={tab === item.id || undefined}
-          title={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
+          data-tip={`${item.label} (${modShortcut(`⌘${index + 1}`, `Ctrl+${index + 1}`)})`}
           aria-label={item.id === 'changes' ? `Changes, ${changes} files` : item.label}
           onClick={() => open(item.id)}
         >
@@ -485,7 +507,7 @@ function Rail({ tab, changes, conflicted }: { tab: Tab; changes: number; conflic
         className="rail-button"
         data-open={trayOpen || undefined}
         aria-expanded={trayOpen}
-        title={
+        data-tip={
           notes > 0
             ? `${notes} ${notes === 1 ? 'note' : 'notes'} for the agent (${modShortcut('⌘⇧N', 'Ctrl+Shift+N')})`
             : `Review notes for the agent (${modShortcut('⌘⇧N', 'Ctrl+Shift+N')})`

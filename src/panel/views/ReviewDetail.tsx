@@ -7,6 +7,7 @@ import type { DiffSource } from '../diff/useDiff'
 import { fullDate, plural, timeAgo } from '../lib/format'
 import { loadReview, openDialog, restoreCheckpoint, run, useStore } from '../state/store'
 import { isViewed, setViewed, useViewed } from '../state/viewed'
+import { DiffStat } from '../ui/DiffStat'
 import { MultiFileDiff, type ViewedFiles } from './MultiFileDiff'
 
 function restorePaths(file: ChangedFile): string[] {
@@ -121,7 +122,7 @@ export function ReviewDetail({ repo, leading }: { repo: RepoSnapshot; leading: R
             type="button"
             className="button"
             disabled={comparison.files.length === 0}
-            title="Put every file back to this checkpoint"
+            data-tip="Put every file back to this checkpoint"
             onClick={() => promptRestore(checkpoint)}
           >
             <RotateCcw size={13} />
@@ -131,16 +132,13 @@ export function ReviewDetail({ repo, leading }: { repo: RepoSnapshot; leading: R
       </div>
       <div className="commit-facts">
         {checkpoint ? (
-          <span title={fullDate(checkpoint.createdAt)}>{timeAgo(checkpoint.createdAt)}</span>
+          <span data-tip={fullDate(checkpoint.createdAt)}>{timeAgo(checkpoint.createdAt)}</span>
         ) : (
           <span>{plural(comparison.commits, 'commit')}</span>
         )}
         <span>{plural(comparison.files.length, 'file')}</span>
         {totals.additions > 0 || totals.deletions > 0 ? (
-          <span className="diff-stats">
-            {totals.additions > 0 ? <span className="stat-add">+{totals.additions}</span> : null}
-            {totals.deletions > 0 ? <span className="stat-del">−{totals.deletions}</span> : null}
-          </span>
+          <DiffStat additions={totals.additions} deletions={totals.deletions} />
         ) : null}
         {repo.files.length > 0 ? <span>with the uncommitted changes</span> : null}
         {checkpoint && checkpoint.skipped > 0 ? (
@@ -173,7 +171,7 @@ export function ReviewDetail({ repo, leading }: { repo: RepoSnapshot; leading: R
         <button
           type="button"
           className="icon-button"
-          title="Open in editor"
+          data-tip="Open in editor"
           aria-label={`Open ${file.path} in the editor`}
           onClick={() =>
             void run(
@@ -190,7 +188,7 @@ export function ReviewDetail({ repo, leading }: { repo: RepoSnapshot; leading: R
         <button
           type="button"
           className="icon-button"
-          title="Restore this file to the checkpoint"
+          data-tip="Restore this file to the checkpoint"
           aria-label={`Restore ${file.path} to the checkpoint`}
           onClick={() => void restoreCheckpoint(checkpoint, restorePaths(file))}
         >

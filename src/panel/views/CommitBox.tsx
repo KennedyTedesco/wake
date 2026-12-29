@@ -1,7 +1,7 @@
-import { Sparkles, Square } from 'lucide-react'
+import { GitCommitHorizontal, Sparkles, Square } from 'lucide-react'
 import { type KeyboardEvent, useRef } from 'react'
 import type { RepoSnapshot } from '../../shared/model'
-import { modShortcut, plural } from '../lib/format'
+import { modShortcut } from '../lib/format'
 import {
   commit,
   draftMessage,
@@ -11,6 +11,7 @@ import {
   undoCommit,
   useStore
 } from '../state/store'
+import { CheckField } from '../ui/Checkbox'
 
 // Git's own convention: a summary past 50 characters is long, past 72 it gets cut in many views.
 const SUMMARY_SOFT_LIMIT = 50
@@ -41,11 +42,7 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
             ? 'Include at least one file'
             : null
 
-  const label = draft.amend
-    ? 'Amend last commit'
-    : includedCount === 0
-      ? `Commit to ${branch}`
-      : `Commit ${plural(includedCount, 'file')} to ${branch}`
+  const label = draft.amend ? 'Amend the last commit' : `Commit to ${branch}`
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -76,107 +73,105 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
     >
       {undoable ? (
         <div className="undo-bar">
-          <span className="undo-text" title={undoable.summary}>
-            Last commit <strong>{undoable.summary}</strong>
+          <GitCommitHorizontal size={13} className="undo-icon" />
+          <span className="undo-text" data-tip={`Last commit: ${undoable.summary}`}>
+            {undoable.summary}
           </span>
           <button
             type="button"
-            className="button undo-button"
+            className="link-button"
             disabled={undoing || committing}
+            data-tip="Undo the last commit and keep its changes"
             onClick={() => void undoCommit()}
           >
             {undoing ? <span className="spinner" /> : 'Undo'}
           </button>
         </div>
       ) : null}
-      <div
-        className="summary-field"
-        data-drafting={drafting || undefined}
-        data-counted={showCount || undefined}
-      >
-        <input
-          className="input"
-          placeholder={
-            drafting
-              ? 'Writing a message…'
-              : draft.amend
-                ? 'Summary of the amended commit'
-                : 'Summary (required)'
-          }
-          aria-label="Commit summary"
-          value={draft.summary}
-          maxLength={1000}
+      <div className="composer" data-drafting={drafting || undefined}>
+        <div className="summary-field">
+          <input
+            className="composer-summary"
+            placeholder={
+              drafting
+                ? 'Writing a message…'
+                : draft.amend
+                  ? 'Summary of the amended commit'
+                  : 'Summary'
+            }
+            aria-label="Commit summary"
+            value={draft.summary}
+            maxLength={1000}
+            readOnly={drafting}
+            onChange={(event) => setDraft({ summary: event.target.value })}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
+                event.preventDefault()
+                description.current?.focus()
+              }
+            }}
+          />
+          {showCount ? (
+            <span
+              className="summary-count"
+              data-over={length > SUMMARY_HARD_LIMIT || undefined}
+              data-tip="Keep the summary under 50 characters; many tools cut it at 72"
+            >
+              {SUMMARY_HARD_LIMIT - length}
+            </span>
+          ) : null}
+        </div>
+        <textarea
+          ref={description}
+          className="composer-description"
           readOnly={drafting}
-          onChange={(event) => setDraft({ summary: event.target.value })}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) {
-              event.preventDefault()
-              description.current?.focus()
-            }
-          }}
+          placeholder="Description"
+          aria-label="Commit description"
+          rows={3}
+          value={draft.description}
+          onChange={(event) => setDraft({ description: event.target.value })}
         />
-        {showCount ? (
-          <span
-            className="summary-count"
-            data-over={length > SUMMARY_HARD_LIMIT || undefined}
-            title="Keep the summary under 50 characters; many tools cut it at 72"
-          >
-            {SUMMARY_HARD_LIMIT - length}
-          </span>
-        ) : null}
-        <button
-          type="button"
-          className="ai-button"
-          data-active={drafting || undefined}
-          disabled={!drafting && includedCount === 0}
-          aria-label={drafting ? 'Stop writing the message' : 'Write the message with AI'}
-          title={
-            drafting
-              ? 'Stop'
-              : includedCount === 0
-                ? 'Include a file first'
-                : 'Write the message with AI from the included changes'
-          }
-          onClick={() => (drafting ? stopDrafting() : void draftMessage())}
-        >
-          {drafting ? <Square size={11} fill="currentColor" /> : <Sparkles size={14} />}
-        </button>
-      </div>
-      <textarea
-        ref={description}
-        className="input textarea"
-        readOnly={drafting}
-        placeholder="Description"
-        aria-label="Commit description"
-        rows={3}
-        value={draft.description}
-        onChange={(event) => setDraft({ description: event.target.value })}
-      />
-      <div className="commit-options">
-        {canAmend ? (
-          <label
-            className="toggle"
-            title={
-              repo.lastCommit?.pushed
-                ? 'This commit is already pushed: amending it needs a force push'
-                : undefined
+        <div className="composer-foot">
+          <button
+            type="button"
+            className="ai-button"
+            data-active={drafting || undefined}
+            disabled={!drafting && includedCount === 0}
+            aria-label={drafting ? 'Stop writing the message' : 'Write the message with AI'}
+            data-tip={
+              drafting
+                ? 'Stop'
+                : includedCount === 0
+                  ? 'Include a file first'
+                  : 'Write the message with AI from the included changes'
             }
+            onClick={() => (drafting ? stopDrafting() : void draftMessage())}
           >
-            <input
-              type="checkbox"
-              checked={draft.amend}
-              disabled={drafting || committing}
-              onChange={(event) => void toggleAmend(event.target.checked)}
-            />
-            <span>Amend</span>
-            {amendingPushed ? (
-              <span className="tag" data-tone="warning">
-                pushed
-              </span>
-            ) : null}
-          </label>
-        ) : null}
-        <span className="muted commit-hint">{modShortcut('⌘⏎', 'Ctrl+Enter')}</span>
+            {drafting ? <Square size={10} fill="currentColor" /> : <Sparkles size={13} />}
+            <span>{drafting ? 'Stop' : 'Write with AI'}</span>
+          </button>
+          {canAmend ? (
+            <span className="amend">
+              <CheckField
+                state={draft.amend ? 'on' : 'off'}
+                label="Amend the last commit"
+                text="Amend"
+                tip={
+                  repo.lastCommit?.pushed
+                    ? 'This commit is already pushed: amending it needs a force push'
+                    : 'Change the last commit instead of making a new one'
+                }
+                disabled={drafting || committing}
+                onChange={(next) => void toggleAmend(next)}
+              />
+              {amendingPushed ? (
+                <span className="tag" data-tone="warning">
+                  pushed
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
       </div>
       {blockNotice ? (
         <p className="commit-warning" data-tone={amendingPushed ? 'warning' : 'muted'}>
@@ -188,10 +183,13 @@ export function CommitBox({ repo, includedCount }: { repo: RepoSnapshot; include
         className="button commit-button"
         data-variant={amendingPushed ? 'danger' : 'primary'}
         disabled={!!disabledReason}
-        title={disabledReason ?? undefined}
+        data-tip={disabledReason ?? undefined}
       >
         {committing ? <span className="spinner" /> : null}
         <span className="commit-label">{label}</span>
+        <span className="kbd commit-kbd" aria-hidden>
+          {modShortcut('⌘⏎', 'Ctrl+⏎')}
+        </span>
       </button>
     </form>
   )

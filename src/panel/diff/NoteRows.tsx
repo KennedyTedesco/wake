@@ -31,7 +31,7 @@ export function NoteCard({ note }: { note: ReviewNote }) {
             <button
               type="button"
               className="icon-button"
-              title="Edit the note"
+              data-tip="Edit the note"
               aria-label="Edit the note"
               onClick={() => editNote(note.id)}
             >
@@ -40,7 +40,7 @@ export function NoteCard({ note }: { note: ReviewNote }) {
             <button
               type="button"
               className="icon-button"
-              title="Remove the note"
+              data-tip="Remove the note"
               aria-label="Remove the note"
               onClick={() => deleteNote(note.id)}
             >

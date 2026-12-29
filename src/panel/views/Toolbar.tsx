@@ -14,13 +14,14 @@ import {
   GitPullRequest,
   Maximize2,
   RefreshCw,
+  Search,
   SquareTerminal
 } from 'lucide-react'
 import { useRef } from 'react'
 import type { PullRequest, RepoSnapshot } from '../../shared/model'
 import { openExternal, operation } from '../lib/bridge'
 import { copyText } from '../lib/clipboard'
-import { hostLabel, modShortcut, pullRequestUrl, timeAgo } from '../lib/format'
+import { hostLabel, modShortcut, plural, pullRequestUrl, timeAgo } from '../lib/format'
 import { surface } from '../lib/surface'
 import { openDialog, publish, refresh, showFailure, sync, toast, useStore } from '../state/store'
 import { type MenuItem, openMenuBelow } from '../ui/Menu'
@@ -30,37 +31,52 @@ import { usePullRequest } from './ChangesDetail'
 export function Toolbar({
   repo,
   branchesOpen,
-  setBranchesOpen
+  setBranchesOpen,
+  onOpenPalette
 }: {
   repo: RepoSnapshot
   branchesOpen: boolean
   setBranchesOpen: (open: boolean | ((prev: boolean) => boolean)) => void
+  onOpenPalette: () => void
 }) {
   const branchButton = useRef<HTMLButtonElement>(null)
   const pr = usePullRequest(repo)
   return (
     <header className="toolbar">
-      <RepoButton repo={repo} />
-      <div className="tool-group tool-branch-group">
+      <div className="crumbs">
+        <RepoButton repo={repo} />
+        <span className="crumb-sep" aria-hidden>
+          /
+        </span>
         <button
           ref={branchButton}
           type="button"
-          className="tool tool-branch"
+          className="crumb crumb-branch"
           data-open={branchesOpen || undefined}
           aria-expanded={branchesOpen}
           aria-haspopup="dialog"
-          title={`Switch branch (${modShortcut('⌘B', 'Ctrl+B')})`}
+          aria-label={`Current branch: ${headLabel(repo)}`}
+          data-tip={`Switch branch (${modShortcut('⌘B', 'Ctrl+B')})`}
           onClick={() => setBranchesOpen((open) => !open)}
         >
-          <GitBranch size={15} className="tool-icon" />
-          <span className="tool-text">
-            <span className="tool-label">Current branch</span>
-            <span className="tool-value">{headLabel(repo)}</span>
-          </span>
-          <ChevronDown size={14} className="tool-chevron" />
+          <GitBranch size={14} className="crumb-icon" />
+          <span className="crumb-name">{headLabel(repo)}</span>
+          <ChevronDown size={12} className="crumb-chevron" />
         </button>
         {pr ? <PullRequestPill pr={pr} /> : null}
       </div>
+      <button
+        type="button"
+        className="palette-trigger"
+        aria-label="Run a command"
+        aria-haspopup="dialog"
+        data-tip={`Run a command (${modShortcut('⌘K', 'Ctrl+K')})`}
+        onClick={onOpenPalette}
+      >
+        <Search size={13} />
+        <span className="palette-trigger-label">Commands</span>
+        <span className="kbd">{modShortcut('⌘K', 'Ctrl+K')}</span>
+      </button>
       <SyncButton repo={repo} />
       <ViewSwitch />
       {branchesOpen ? (
@@ -90,9 +106,9 @@ function PullRequestPill({ pr }: { pr: PullRequest }) {
   return (
     <button
       type="button"
-      className="tool-pr"
+      className="pr-pill"
       data-tone={tone}
-      title={`${pr.draft ? 'Draft PR' : 'Open PR'} #${pr.number}: ${pr.title}`}
+      data-tip={`${pr.draft ? 'Draft PR' : 'Open PR'} #${pr.number}: ${pr.title}`}
       aria-label={`Open pull request #${pr.number}: ${pr.title}`}
       onClick={() => void openExternal(pr.url)}
     >
@@ -111,8 +127,8 @@ function ViewSwitch() {
   return (
     <button
       type="button"
-      className="tool tool-switch"
-      title={label}
+      className="icon-button toolbar-switch"
+      data-tip={label}
       aria-label={label}
       onClick={async () => {
         const result = await operation(inTab ? 'view.backToTerminal' : 'view.openTab', {})
@@ -120,7 +136,7 @@ function ViewSwitch() {
           showFailure(inTab ? 'Could not show the terminal' : 'Could not open the tab', result)
       }}
     >
-      {inTab ? <SquareTerminal size={16} /> : <Maximize2 size={15} />}
+      {inTab ? <SquareTerminal size={15} /> : <Maximize2 size={14} />}
     </button>
   )
 }
@@ -178,23 +194,25 @@ function RepoButton({ repo }: { repo: RepoSnapshot }) {
   return (
     <button
       type="button"
-      className="tool tool-repo"
-      title={repo.root}
+      className="crumb crumb-repo"
+      aria-label={`Repository: ${repo.repoName}`}
+      data-tip={repo.root}
       aria-haspopup="menu"
       onClick={(event) => openMenuBelow(event.currentTarget, items)}
     >
-      <FolderGit2 size={15} className="tool-icon" />
-      <span className="tool-text">
-        <span className="tool-label">Repository</span>
-        <span className="tool-value">{repo.repoName}</span>
-      </span>
-      <ChevronDown size={14} className="tool-chevron" />
+      <FolderGit2 size={14} className="crumb-icon" />
+      <span className="crumb-name">{repo.repoName}</span>
+      <ChevronDown size={12} className="crumb-chevron" />
     </button>
   )
 }
 
 type SyncAction = {
+  /** The verb on the button. */
   label: string
+  /** What the button does, in full, for the tooltip. */
+  hint: string
+  /** The state of the link with the remote, shown beside the button when there is room. */
   detail: string
   icon: typeof RefreshCw
   ahead: number
@@ -212,7 +230,8 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
   if (!repo.remote) {
     return {
       label: 'No remote',
-      detail: 'Add a remote to sync',
+      hint: 'Add a remote to sync',
+      detail: 'This repository has no remote',
       icon: CloudUpload,
       ahead: 0,
       behind: 0,
@@ -222,8 +241,9 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
   }
   if (repo.head.kind === 'branch' && !repo.head.upstream) {
     return {
-      label: 'Publish branch',
-      detail: `Push to ${remoteName}`,
+      label: 'Publish',
+      hint: `Publish this branch to ${remoteName}`,
+      detail: 'Only on this computer',
       icon: CloudUpload,
       ahead: 0,
       behind: 0,
@@ -233,8 +253,9 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
   const upstream = repo.head.kind === 'branch' ? repo.head.upstream : null
   if (upstream?.gone) {
     return {
-      label: 'Republish branch',
-      detail: 'Upstream branch was deleted',
+      label: 'Republish',
+      hint: `Publish this branch to ${remoteName} again`,
+      detail: 'The upstream branch was deleted',
       icon: AlertCircle,
       ahead: 0,
       behind: 0,
@@ -246,7 +267,8 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
   const behind = upstream?.behind ?? 0
   if (behind > 0) {
     return {
-      label: `Pull ${remoteName}`,
+      label: 'Pull',
+      hint: `Pull ${plural(behind, 'commit')} from ${remoteName}`,
       detail: fetched,
       icon: ArrowDown,
       ahead,
@@ -256,7 +278,8 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
   }
   if (ahead > 0) {
     return {
-      label: `Push ${remoteName}`,
+      label: 'Push',
+      hint: `Push ${plural(ahead, 'commit')} to ${remoteName}`,
       detail: fetched,
       icon: ArrowUp,
       ahead,
@@ -265,7 +288,8 @@ function primaryAction(repo: RepoSnapshot): SyncAction {
     }
   }
   return {
-    label: `Fetch ${remoteName}`,
+    label: 'Fetch',
+    hint: `Fetch from ${remoteName}`,
     detail: fetched,
     icon: RefreshCw,
     ahead,
@@ -316,58 +340,50 @@ function SyncButton({ repo }: { repo: RepoSnapshot }) {
     ])
 
   return (
-    <div className="tool-group tool-sync-group">
-      <button
-        type="button"
-        className="tool tool-sync"
-        data-tone={action.tone}
-        disabled={action.disabled || running !== null}
-        onClick={action.run}
-        title={action.detail}
-      >
-        {running ? (
-          <span className="spinner tool-icon" />
-        ) : (
-          <Icon size={15} className="tool-icon" />
-        )}
-        <span className="tool-text">
-          <span className="tool-label">
-            {running ? running.text || 'Talking to the remote' : action.detail}
-          </span>
-          <span className="tool-value">
+    <div className="sync" data-tone={action.tone}>
+      <span className="sync-detail">
+        {running ? running.text || 'Talking to the remote' : action.detail}
+      </span>
+      <div className="sync-buttons">
+        <button
+          type="button"
+          className="sync-main"
+          disabled={action.disabled || running !== null}
+          onClick={action.run}
+          data-tip={`${action.hint} · ${action.detail}`}
+        >
+          {running ? <span className="spinner" /> : <Icon size={14} className="sync-icon" />}
+          <span className="sync-label">
             {running ? `${RUNNING_LABEL[running.op]}…` : action.label}
           </span>
-        </span>
-        {!running && (action.behind > 0 || action.ahead > 0) ? (
-          <span className="sync-counts">
-            {action.behind > 0 ? (
-              <span className="count">
-                {action.behind}
-                <ArrowDown size={11} />
-              </span>
-            ) : null}
-            {action.ahead > 0 ? (
-              <span className="count">
-                {action.ahead}
-                <ArrowUp size={11} />
-              </span>
-            ) : null}
-          </span>
-        ) : null}
-        {running?.percent !== null && running?.percent !== undefined ? (
-          <span className="tool-progress" style={{ inlineSize: `${running.percent}%` }} />
-        ) : null}
-      </button>
-      <button
-        type="button"
-        className="tool tool-more"
-        aria-label="More sync actions"
-        aria-haspopup="menu"
-        disabled={running !== null}
-        onClick={(event) => more(event.currentTarget)}
-      >
-        <ChevronDown size={14} />
-      </button>
+          {!running && action.behind > 0 ? (
+            <span className="count" data-tone="accent">
+              {action.behind}
+              <ArrowDown size={10} strokeWidth={2.5} />
+            </span>
+          ) : null}
+          {!running && action.ahead > 0 ? (
+            <span className="count" data-tone="accent">
+              {action.ahead}
+              <ArrowUp size={10} strokeWidth={2.5} />
+            </span>
+          ) : null}
+        </button>
+        <button
+          type="button"
+          className="sync-more"
+          aria-label="More sync actions"
+          data-tip="More sync actions"
+          aria-haspopup="menu"
+          disabled={running !== null}
+          onClick={(event) => more(event.currentTarget)}
+        >
+          <ChevronDown size={12} />
+        </button>
+      </div>
+      {running?.percent !== null && running?.percent !== undefined ? (
+        <span className="toolbar-progress" style={{ inlineSize: `${running.percent}%` }} />
+      ) : null}
     </div>
   )
 }

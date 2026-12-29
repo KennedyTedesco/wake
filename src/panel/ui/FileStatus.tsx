@@ -17,7 +17,7 @@ export function FileStatus({ kind }: { kind: FileChangeKind }) {
     <span
       className="status"
       data-kind={kind}
-      title={badge.label}
+      data-tip={badge.label}
       role="img"
       aria-label={badge.label}
     >

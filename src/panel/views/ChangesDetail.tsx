@@ -433,7 +433,7 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
           className="button"
           data-variant="primary"
           disabled={busy || !stash}
-          title="Apply the changes and remove the stash"
+          data-tip="Apply the changes and remove the stash"
           onClick={() => void apply(true)}
         >
           Restore
@@ -442,7 +442,7 @@ function StashView({ repo, leading }: { repo: RepoSnapshot; leading: ReactNode }
           <button
             type="button"
             className="icon-button"
-            title="Close stashed changes"
+            data-tip="Close stashed changes"
             aria-label="Close stashed changes"
             onClick={() => focusChanges(null)}
           >

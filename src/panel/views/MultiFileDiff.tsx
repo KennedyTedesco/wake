@@ -9,8 +9,6 @@ import {
   Columns2,
   Copy,
   FileText,
-  Folder,
-  FolderOpen,
   ListTree,
   MessageSquarePlus,
   Pilcrow,
@@ -37,7 +35,8 @@ import { buildTree, filterFiles, type TreeNode, treeOrder } from '../lib/fileTre
 import { plural } from '../lib/format'
 import { clearNoteJump, sourceKey, startDraft, useNotes } from '../state/notes'
 import { toast, updatePrefs, useStore } from '../state/store'
-import { Checkbox } from '../ui/Checkbox'
+import { CheckField } from '../ui/Checkbox'
+import { DiffStat } from '../ui/DiffStat'
 import { FileStatus } from '../ui/FileStatus'
 import { PathLabel } from '../ui/PathLabel'
 
@@ -255,7 +254,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             type="button"
             className="icon-button"
             aria-pressed={treeShown}
-            title={treeShown ? 'Hide the file tree' : 'Show the file tree'}
+            data-tip={treeShown ? 'Hide the file tree' : 'Show the file tree'}
             aria-label={treeShown ? 'Hide the file tree' : 'Show the file tree'}
             onClick={toggleTree}
           >
@@ -270,7 +269,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             <button
               type="button"
               className="filter-pill"
-              title="Clear file filter"
+              data-tip="Clear file filter"
               onClick={() => setFilter('')}
             >
               <span>“{filter}”</span>
@@ -278,10 +277,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             </button>
           ) : null}
           {totals.additions > 0 || totals.deletions > 0 ? (
-            <span className="diff-stats">
-              {totals.additions > 0 ? <span className="stat-add">+{totals.additions}</span> : null}
-              {totals.deletions > 0 ? <span className="stat-del">−{totals.deletions}</span> : null}
-            </span>
+            <DiffStat additions={totals.additions} deletions={totals.deletions} />
           ) : null}
           {viewedPaths && files.length > 0 ? (
             <span className="files-viewed" data-done={viewedCount === files.length || undefined}>
@@ -292,7 +288,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
           <button
             type="button"
             className="icon-button"
-            title={allCollapsed ? 'Expand all files' : 'Collapse all files'}
+            data-tip={allCollapsed ? 'Expand all files' : 'Collapse all files'}
             aria-label={allCollapsed ? 'Expand all files' : 'Collapse all files'}
             onClick={() =>
               setCollapsed(allCollapsed ? new Set() : new Set(ordered.map((file) => file.path)))
@@ -304,7 +300,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             <button
               type="button"
               aria-pressed={prefs.diffLayout === 'unified'}
-              title="Unified"
+              data-tip="Unified"
               aria-label="Unified diff"
               onClick={() => updatePrefs({ diffLayout: 'unified' })}
             >
@@ -313,7 +309,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             <button
               type="button"
               aria-pressed={prefs.diffLayout === 'split'}
-              title="Side by side"
+              data-tip="Side by side"
               aria-label="Side-by-side diff"
               onClick={() => updatePrefs({ diffLayout: 'split' })}
             >
@@ -324,7 +320,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             type="button"
             className="icon-button"
             aria-pressed={prefs.fullFile}
-            title={prefs.fullFile ? 'Show only the changes' : 'Show whole files'}
+            data-tip={prefs.fullFile ? 'Show only the changes' : 'Show whole files'}
             aria-label={prefs.fullFile ? 'Show only the changes' : 'Show whole files'}
             onClick={() => updatePrefs({ fullFile: !prefs.fullFile })}
           >
@@ -334,7 +330,7 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             type="button"
             className="icon-button"
             aria-pressed={prefs.wrapLines}
-            title={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
+            data-tip={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
             aria-label={prefs.wrapLines ? 'Stop wrapping long lines' : 'Wrap long lines'}
             onClick={() => updatePrefs({ wrapLines: !prefs.wrapLines })}
           >
@@ -344,7 +340,9 @@ export function MultiFileDiff({ files, sourceFor, header, viewed, fileActions }:
             type="button"
             className="icon-button"
             aria-pressed={prefs.ignoreWhitespace}
-            title={prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes'}
+            data-tip={
+              prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes'
+            }
             aria-label={
               prefs.ignoreWhitespace ? 'Show whitespace changes' : 'Hide whitespace changes'
             }
@@ -409,7 +407,7 @@ function TreeRows({
   onSelect: (path: string) => void
 }) {
   return nodes.map((node) => {
-    const indent = { paddingInlineStart: `${8 + depth * 12}px` }
+    const lead = { '--depth': depth } as React.CSSProperties
     if (node.kind === 'dir') {
       const open = !closed.has(node.path)
       return (
@@ -419,12 +417,12 @@ function TreeRows({
             role="treeitem"
             aria-expanded={open}
             className="tree-row tree-dir"
-            style={indent}
             title={node.path}
             onClick={() => onToggleDir(node.path)}
           >
-            {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            {open ? <FolderOpen size={13} /> : <Folder size={13} />}
+            <span className="tree-lead" style={lead}>
+              {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </span>
             <span className="tree-name">{node.name}</span>
             <span className="folder-count">{treeOrder(node.children).length}</span>
           </button>
@@ -453,10 +451,10 @@ function TreeRows({
         key={`f:${node.file.path}`}
         className="tree-row tree-file"
         data-viewed={viewed?.has(node.file.path) || undefined}
-        style={{ paddingInlineStart: `${8 + depth * 12 + 18}px` }}
         title={node.file.oldPath ? `${node.file.oldPath} → ${node.file.path}` : node.file.path}
         onClick={() => onSelect(node.file.path)}
       >
+        <span className="tree-lead" style={lead} />
         <span className="tree-name" data-kind={node.file.kind}>
           {node.name}
         </span>
@@ -541,27 +539,23 @@ function FileSection({
         >
           {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
         </button>
+        <FileStatus kind={file.kind} />
         <PathLabel path={file.path} oldPath={file.oldPath} kind={file.kind} />
         <button
           type="button"
           className="icon-button copy-path"
           aria-label="Copy file path"
-          title="Copy file path"
+          data-tip="Copy file path"
           onClick={() => copyText(file.path) && toast('Path copied')}
         >
           <Copy size={12} />
         </button>
-        {stats && (stats.additions > 0 || stats.deletions > 0) ? (
-          <span className="diff-stats">
-            {stats.additions > 0 ? <span className="stat-add">+{stats.additions}</span> : null}
-            {stats.deletions > 0 ? <span className="stat-del">−{stats.deletions}</span> : null}
-          </span>
-        ) : null}
+        {stats ? <DiffStat additions={stats.additions} deletions={stats.deletions} blocks /> : null}
         <button
           type="button"
           className="icon-button"
           aria-label={`Add a note on ${file.path}`}
-          title="Add a note on this file for the agent (or click + on a line)"
+          data-tip="Add a note on this file for the agent (or click + on a line)"
           onClick={() => {
             if (collapsed) onToggle(file.path)
             startDraft({ source: noteSourceOf(source), path: file.path, anchor: { kind: 'file' } })
@@ -570,16 +564,14 @@ function FileSection({
           <MessageSquarePlus size={13} />
         </button>
         {actions}
-        <FileStatus kind={file.kind} />
         {viewed ? (
-          <span className="viewed-toggle" data-on={viewed.paths.has(file.path) || undefined}>
-            <Checkbox
-              state={viewed.paths.has(file.path) ? 'on' : 'off'}
-              label={viewed.paths.has(file.path) ? 'Mark as not viewed' : 'Mark as viewed'}
-              onChange={(next) => viewed.set(file.path, next)}
-            />
-            <span aria-hidden>Viewed</span>
-          </span>
+          <CheckField
+            className="viewed-toggle"
+            state={viewed.paths.has(file.path) ? 'on' : 'off'}
+            label={viewed.paths.has(file.path) ? 'Mark as not viewed' : 'Mark as viewed'}
+            text="Viewed"
+            onChange={(next) => viewed.set(file.path, next)}
+          />
         ) : null}
       </header>
       {collapsed ? null : near && (!large || forced) ? (
@@ -598,18 +590,25 @@ function FileSection({
   )
 }
 
+const SKELETON_LINES = [46, 72, 58, 34, 64]
+
+/** The shape of a diff, shown while its lines load. */
+export function DiffSkeleton() {
+  return (
+    <div className="diff-skeleton" role="status" aria-label="Loading the diff">
+      {SKELETON_LINES.map((width) => (
+        <span key={width} className="skeleton" style={{ inlineSize: `${width}%` }} />
+      ))}
+    </div>
+  )
+}
+
 function SectionBody({ source }: { source: DiffSource }) {
   const ignoreWhitespace = useStore((state) => state.prefs.ignoreWhitespace)
   const load = useDiff(source, sourceRevision(source, 0), ignoreWhitespace)
   const diff = load.status === 'ready' ? load.diff : null
   const patch = useMemo(() => (diff?.kind === 'text' ? parsePatch(diff.patch) : null), [diff])
-  if (load.status === 'loading') {
-    return (
-      <div className="file-section-gate">
-        <span className="spinner" />
-      </div>
-    )
-  }
+  if (load.status === 'loading') return <DiffSkeleton />
   if (load.status === 'error') {
     return (
       <div className="file-section-gate">
