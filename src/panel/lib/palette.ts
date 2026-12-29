@@ -23,12 +23,26 @@ export function matchScore(text: string, query: string): number | null {
   return matched === needle.length ? 3 + gaps : null
 }
 
-/** The items that match `query`, best first. Equal scores keep the order they came in. */
-export function rank<T>(items: readonly T[], query: string, textOf: (item: T) => string): T[] {
-  if (!query.trim()) return [...items]
+/** After every match of the main text: a long second text matches only as one piece. */
+const SECOND_TEXT_SCORE = 100
+
+/**
+ * The items that match `query`, best first. Equal scores keep the order they came in.
+ * `secondTextOf` gives a text, such as a path, that counts only when it holds the whole query.
+ */
+export function rank<T>(
+  items: readonly T[],
+  query: string,
+  textOf: (item: T) => string,
+  secondTextOf?: (item: T) => string | undefined
+): T[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return [...items]
   const scored: { item: T; score: number; index: number }[] = []
   items.forEach((item, index) => {
-    const score = matchScore(textOf(item), query)
+    const score =
+      matchScore(textOf(item), needle) ??
+      (secondTextOf?.(item)?.toLowerCase().includes(needle) ? SECOND_TEXT_SCORE : null)
     if (score !== null) scored.push({ item, score, index })
   })
   return scored.sort((a, b) => a.score - b.score || a.index - b.index).map((entry) => entry.item)

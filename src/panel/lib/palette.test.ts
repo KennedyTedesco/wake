@@ -37,4 +37,21 @@ describe('rank', () => {
   it('returns every item for an empty query', () => {
     expect(rank(titles, '', (title) => title)).toEqual(titles)
   })
+
+  it('matches a second text only as one piece, after the main text', () => {
+    const files = [
+      { name: 'Avatar.tsx', path: 'src/panel/ui/Avatar.tsx' },
+      { name: 'panel.css', path: 'src/styles/panel.css' }
+    ]
+    const names = (query: string) =>
+      rank(
+        files,
+        query,
+        (file) => file.name,
+        (file) => file.path
+      ).map((file) => file.name)
+    expect(names('pu')).toEqual([])
+    expect(names('panel')).toEqual(['panel.css', 'Avatar.tsx'])
+    expect(names('panel/ui')).toEqual(['Avatar.tsx'])
+  })
 })

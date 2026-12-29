@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { CircleAlert, CircleCheck, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { dismissToast, type Toast, useStore } from '../state/store'
 
@@ -34,6 +34,11 @@ function ToastItem({ item }: { item: Toast }) {
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
     >
+      {item.tone === 'error' ? (
+        <CircleAlert size={14} className="toast-icon" aria-hidden />
+      ) : item.tone === 'success' ? (
+        <CircleCheck size={14} className="toast-icon" aria-hidden />
+      ) : null}
       <span className="toast-text">{item.text}</span>
       {item.action ? (
         <button

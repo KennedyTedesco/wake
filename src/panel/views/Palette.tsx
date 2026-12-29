@@ -66,8 +66,8 @@ type Command = {
   id: string
   group: string
   title: string
-  /** What the palette matches a query against, when it is more than the title. */
-  text?: string
+  /** A longer text, such as a path, that matches only when it holds the whole query. */
+  path?: string
   hint?: string
   icon: LucideIcon
   keys?: string
@@ -392,7 +392,7 @@ function fileCommands(repo: RepoSnapshot): Command[] {
       id: `file:${file.path}`,
       group: 'Changed files',
       title: name,
-      text: file.path,
+      path: file.path,
       hint: dir.slice(0, -1),
       icon: File,
       run: () => {
@@ -423,7 +423,12 @@ export function Palette({
   const results = useMemo(
     () =>
       searching
-        ? rank([...commands, ...files], query, (command) => command.text ?? command.title)
+        ? rank(
+            [...commands, ...files],
+            query,
+            (command) => command.title,
+            (command) => command.path
+          )
         : commands,
     [searching, commands, files, query]
   )

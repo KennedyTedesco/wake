@@ -411,8 +411,15 @@ export function BranchMenu({ repo, anchorRef, anchorX, onClose }: Props) {
           </div>
         ))}
       </div>
-      <div className="branch-menu-foot muted">
-        ↑↓ to move · Enter to switch · … or right-click for actions
+      <div className="branch-menu-foot" aria-hidden>
+        <span>
+          <span className="kbd">↑</span>
+          <span className="kbd">↓</span> to move
+        </span>
+        <span>
+          <span className="kbd">⏎</span> to switch
+        </span>
+        <span>Right-click for more</span>
       </div>
     </div>
   )

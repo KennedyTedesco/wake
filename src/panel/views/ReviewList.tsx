@@ -97,9 +97,7 @@ export function ReviewList({ repo, narrow }: { repo: RepoSnapshot; narrow: boole
         >
           <GitCompareArrows size={15} className="review-icon" />
           <span className="review-main">
-            <span className="review-title">
-              {comparison ? `Where ${branch ?? 'HEAD'} started` : 'Where this branch started'}
-            </span>
+            <span className="review-title">Start of this branch</span>
             <span className="review-meta">
               {comparison
                 ? `${comparison.baseLabel} · ${plural(comparison.commits, 'commit')} · ${plural(comparison.files.length, 'file')}`
